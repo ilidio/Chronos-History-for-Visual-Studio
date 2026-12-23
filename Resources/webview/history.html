@@ -6,6 +6,7 @@
     <title>Chronos History</title>
     <script type="text/javascript" src="vis-network.min.js"></script>
     <style>
+        :root { color-scheme: dark; }
         body { 
             margin: 0; 
             padding: 0; 
@@ -77,7 +78,8 @@
             flex-wrap: wrap;
         }
         .view-title {
-            flex: 1;
+            flex: 1 0 100%;
+            min-width: 0;
             font-size: 0.9em;
             font-weight: bold;
             color: #007acc;

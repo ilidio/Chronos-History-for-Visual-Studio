@@ -1,0 +1,48 @@
+# End-to-end test: installs the VSIX into a real Visual Studio and drives it.
+name: Visual Studio smoke test
+
+on:
+  push:
+    branches:
+      - 'test/**'
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@v6
+    - uses: microsoft/setup-msbuild@v3
+    - uses: actions/setup-node@v5
+      with:
+        node-version: '22'
+    # Visual Studio does not let a DevTools port be opened on its WebView2 panels, so this
+    # test build (never released) gets a small bridge that the test can talk to.
+    - name: Add the test bridge to the panel
+      shell: pwsh
+      run: |
+        $file = 'HistoryToolWindowControl.xaml.cs'
+        $old = 'webView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;'
+        $code = Get-Content $file -Raw
+        if (-not $code.Contains($old)) { throw "Nothing to patch in $file" }
+        $code = $code.Replace($old, "$old SmokeBridge.Start(webView.CoreWebView2);")
+        Set-Content $file ($code + (Get-Content tests/vs-smoke/Bridge.cs -Raw)) -Encoding utf8
+    - name: Build VSIX
+      run: |
+        nuget restore Chronos-History-VS.sln
+        msbuild Chronos-History-VS.sln /p:Configuration=Release /p:DeployExtension=false /t:Build
+        msbuild Chronos-History-VS.csproj /p:Configuration=Release /p:DeployExtension=false /t:CreateVsixContainer /p:ZipPackageCompressionLevel=Normal
+    - name: Drive Visual Studio
+      timeout-minutes: 20
+      shell: powershell
+      run: tests/vs-smoke/smoke.ps1 -Out "$env:RUNNER_TEMP\smoke"
+    - name: Upload screenshots and logs
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: vs-smoke
+        path: ${{ runner.temp }}/smoke
