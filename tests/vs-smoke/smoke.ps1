@@ -228,6 +228,18 @@ try {
         Assert (@(Snapshots).Count -eq $before) "count went from $before to $(@(Snapshots).Count)"
     }
 
+    Step 'panel can be inspected' {
+        Open $calc
+        Command 0x100
+        Start-Sleep 10
+        Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" |
+            Where-Object { $_.CommandLine -match 'ChronosHistoryVS' -and $_.CommandLine -notmatch '--type=' } |
+            ForEach-Object { Log "  browser: $($_.CommandLine)" }
+        Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object LocalPort -in 9222, 9333 |
+            ForEach-Object { Log "  port $($_.LocalPort) held by process $($_.OwningProcess)" }
+        (Panel).title
+    }
+
     Step 'local history view' {
         Open $calc
         Command 0x100
