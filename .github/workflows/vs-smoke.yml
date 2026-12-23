@@ -26,8 +26,8 @@ jobs:
       shell: pwsh
       run: |
         $file = 'HistoryToolWindowControl.xaml.cs'
-        $old = 'CreateAsync(null, userDataFolder)'
-        $new = 'CreateAsync(null, userDataFolder, new Microsoft.Web.WebView2.Core.CoreWebView2EnvironmentOptions("--remote-debugging-port=0"))'
+        $old = 'var env = await Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync'
+        $new = 'System.Environment.SetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--remote-debugging-port=0"); ' + $old
         $code = Get-Content $file -Raw
         if (-not $code.Contains($old)) { throw "Nothing to patch in $file" }
         Set-Content $file $code.Replace($old, $new) -Encoding utf8
