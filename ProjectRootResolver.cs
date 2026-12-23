@@ -49,6 +49,11 @@ namespace ChronosHistoryVS
                 : trimmed;
         }
 
+        // The lower-case drive letter is only for hashing and storage; paths handed to Visual
+        // Studio use the upper-case form it reports itself.
+        public static string ToLocalPath(string path) =>
+            path != null && path.Length >= 2 && path[1] == ':' ? char.ToUpperInvariant(path[0]) + path.Substring(1) : path;
+
         private static string Trim(string directory)
         {
             string trimmed = directory.TrimEnd('\\', '/');

@@ -538,7 +538,7 @@ namespace ChronosHistoryVS
                     string projectRoot = string.Equals(Path.GetFileName(root), ".history", StringComparison.OrdinalIgnoreCase)
                         ? Path.GetDirectoryName(root)
                         : indices[GetIndexUri(root)].index.workspace?.rootPath;
-                    return string.IsNullOrEmpty(projectRoot) ? null : Path.GetFullPath(Path.Combine(projectRoot, stored));
+                    return string.IsNullOrEmpty(projectRoot) ? null : ProjectRootResolver.ToLocalPath(Path.GetFullPath(Path.Combine(projectRoot, stored)));
                 }
                 return null;
             });
