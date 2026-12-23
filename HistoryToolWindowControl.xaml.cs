@@ -22,7 +22,9 @@ namespace ChronosHistoryVS
         private readonly HistoryStorage storage;
         private readonly HistoryFilter filter;
         private string currentViewMode = "history";
-        private bool isWebViewReady = false;
+        private bool isPageReady = false;
+        // A one-off command (export, put label, ...) waiting to run; never repeated by Refresh.
+        private string pendingAction;
         private IVsWindowFrame _lastDiffFrame;
 
         public HistoryToolWindowControl(HistoryStorage storage)
@@ -35,31 +37,47 @@ namespace ChronosHistoryVS
 
         public async Task SetViewModeAsync(string mode)
         {
-            currentViewMode = mode;
-            if (isWebViewReady)
-            {
-                await RefreshCurrentViewAsync();
-            }
+            bool isAction = mode == "putLabel" || mode == "export" || mode == "import"
+                || mode == "heatmap" || mode == "generateCommit" || mode == "compareWithBranch";
+            if (isAction) pendingAction = mode;
+            else currentViewMode = mode;
+
+            // Before the page has loaded, its first "getHistory" message does this.
+            if (!isPageReady) return;
+            if (isAction) await RunPendingActionAsync();
+            else await RefreshCurrentViewAsync();
         }
 
         private async Task RefreshCurrentViewAsync()
         {
             string path = await GetActiveFilePathAsync();
-            
+
             switch (currentViewMode)
             {
                 case "history": await SendHistoryAsync(path); break;
                 case "gitHistory": await SendGitHistoryAsync(path); break;
                 case "historySelection": await SendSelectionHistoryAsync(path); break;
                 case "gitHistorySelection": await SendGitSelectionHistoryAsync(path); break;
-                case "projectHistory": await SendProjectHistoryAsync(); break;
-                case "putLabel": await RequestLabelAsync(path); break;
+                case "projectHistory": await SendProjectHistoryAsync(path); break;
                 case "recentChanges": await SendRecentChangesAsync(); break;
+                case "historyGraph": await SendHistoryGraphAsync(); break;
+            }
+        }
+
+        private async Task RunPendingActionAsync()
+        {
+            string action = pendingAction;
+            pendingAction = null;
+            if (action == null) return;
+            string path = await GetActiveFilePathAsync();
+
+            switch (action)
+            {
+                case "putLabel": await RequestLabelAsync(path); break;
                 case "export": await ExportHistoryAsync(); break;
                 case "import": await ImportHistoryAsync(); break;
-                case "historyGraph": await SendHistoryGraphAsync(); break;
                 case "heatmap": await SendHeatmapAsync(path); break;
-                case "generateCommit": await GenerateCommitMessageAsync(); break;
+                case "generateCommit": await GenerateCommitMessageAsync(path); break;
                 case "compareWithBranch": await CompareWithBranchAsync(path); break;
             }
         }
@@ -80,41 +98,41 @@ namespace ChronosHistoryVS
         private async Task SendHeatmapAsync(string filePath)
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-            if (HeatmapTagger.Instance != null)
-            {
-                HeatmapTagger.Instance.Enabled = !HeatmapTagger.Instance.Enabled;
-                if (HeatmapTagger.Instance.Enabled)
-                {
-                    HeatmapTagger.Instance.UpdateBlame();
-                    System.Windows.MessageBox.Show("Code Heatmap: Enabled (Red < 24h, Orange < 1w, Yellow < 1m)", "Chronos History");
-                }
-                else
-                {
-                    System.Windows.MessageBox.Show("Code Heatmap: Disabled", "Chronos History");
-                }
-            }
-            else
-            {
-                System.Windows.MessageBox.Show("Heatmap tagger not found. Try opening a code file first.", "Error");
-            }
+            bool enabled = HeatmapTagger.Toggle();
+            System.Windows.MessageBox.Show(enabled ? "Code Heatmap: Enabled (Red < 24h, Orange < 1w, Yellow < 1m)" : "Code Heatmap: Disabled", "Chronos History");
 
-            var response = new { command = "heatmapData", enabled = HeatmapTagger.Instance?.Enabled ?? false, title = "Code Heatmap: " + Path.GetFileName(filePath) };
+            var response = new { command = "heatmapData", enabled, title = "Code Heatmap: " + (enabled ? "on" : "off") };
             await webView.CoreWebView2.ExecuteScriptAsync($"onMessage({JsonSerializer.Serialize(response)})");
         }
 
-        private async Task GenerateCommitMessageAsync()
+        private const string DefaultModel = "gemini-3.8-flash";
+
+        // Settings saved by older versions may still name a model that has been shut down.
+        private static string ResolveModel(string model)
+        {
+            model = (model ?? "").Trim();
+            if (model.StartsWith("models/")) model = model.Substring(7);
+            return model.Length == 0 || model.StartsWith("gemini-1.") || model.StartsWith("gemini-2.0") ? DefaultModel : model;
+        }
+
+        private async Task GenerateCommitMessageAsync(string activePath)
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-            var package = Microsoft.VisualStudio.Shell.Package.GetGlobalService(typeof(ChronosPackage)) as ChronosPackage;
-            var options = package?.GetDialogPage(typeof(ChronosOptionsPage)) as ChronosOptionsPage;
+            var options = storage.Settings;
 
             if (string.IsNullOrEmpty(options?.ApiKey))
             {
                 System.Windows.MessageBox.Show("Please configure your Gemini API Key in Tools -> Options -> Chronos History -> AI Settings.", "AI Not Configured");
                 return;
             }
+            if (string.IsNullOrEmpty(activePath))
+            {
+                System.Windows.MessageBox.Show("Open a file of the project you want a commit message for.", "Chronos History");
+                return;
+            }
 
-            var history = await storage.GetAllHistoryAsync();
+            // Only the current project: names of files from other projects must not be sent.
+            var history = await storage.GetProjectHistoryAsync(activePath);
             var recent = history.Take(20).ToList();
             StringBuilder sb = new StringBuilder();
             sb.AppendLine($"User language: {options.Language}");
@@ -125,7 +143,9 @@ namespace ChronosHistoryVS
             try {
                 using (var client = new HttpClient()) {
                     var requestBody = new { contents = new[] { new { parts = new[] { new { text = prompt } } } } };
-                    string url = $"https://generativelanguage.googleapis.com/v1beta/models/{options.Model}:generateContent?key={options.ApiKey}";
+                    string url = $"https://generativelanguage.googleapis.com/v1beta/models/{ResolveModel(options.Model)}:generateContent";
+                    // In a header rather than the URL, where it could end up in logs.
+                    client.DefaultRequestHeaders.Add("x-goog-api-key", options.ApiKey);
                     var content = new StringContent(JsonSerializer.Serialize(requestBody), Encoding.UTF8, "application/json");
                     var response = await client.PostAsync(url, content);
                     if (response.IsSuccessStatusCode) {
@@ -157,7 +177,8 @@ namespace ChronosHistoryVS
             var ofd = new Microsoft.Win32.OpenFileDialog { Filter = "Chronos History (*.zip)|*.zip" };
             if (ofd.ShowDialog() == true) {
                 int imported = await storage.ImportHistoryAsync(ofd.FileName);
-                currentViewMode = "projectHistory";
+                // Recent changes spans all projects, so whatever was imported can show up.
+                currentViewMode = "recentChanges";
                 await RefreshCurrentViewAsync();
                 System.Windows.MessageBox.Show($"Imported {imported} snapshot(s).", "Chronos History", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
             }
@@ -170,10 +191,10 @@ namespace ChronosHistoryVS
             await webView.CoreWebView2.ExecuteScriptAsync($"onMessage({JsonSerializer.Serialize(response)})");
         }
 
-        private async Task SendProjectHistoryAsync()
+        private async Task SendProjectHistoryAsync(string activePath)
         {
-            var history = await storage.GetAllHistoryAsync();
-            var response = new { command = "historyData", data = history, title = "Project History (All Files)", queryPath = "Global" };
+            var history = await storage.GetProjectHistoryAsync(activePath);
+            var response = new { command = "historyData", data = history, title = string.IsNullOrEmpty(activePath) ? "Project History (All Projects)" : "Project History (All Files)", queryPath = "Global" };
             await webView.CoreWebView2.ExecuteScriptAsync($"onMessage({JsonSerializer.Serialize(response)})");
         }
 
@@ -219,7 +240,6 @@ namespace ChronosHistoryVS
                 string webviewPath = possiblePaths.FirstOrDefault(File.Exists);
                 if (webviewPath != null) {
                     webView.CoreWebView2.Navigate(new Uri(webviewPath).AbsoluteUri);
-                    isWebViewReady = true;
                 } else webView.CoreWebView2.NavigateToString("<html><body><h1>Chronos History</h1><p>Webview assets not found.</p></body></html>");
             } catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"WebView2 Error: {ex}"); }
         }
@@ -353,7 +373,11 @@ namespace ChronosHistoryVS
                     var request = JsonSerializer.Deserialize<WebMessageRequest>(jsonMessage);
                     switch (request.command)
                     {
-                        case "getHistory": await RefreshCurrentViewAsync(); break;
+                        case "getHistory":
+                            isPageReady = true;
+                            await RefreshCurrentViewAsync();
+                            await RunPendingActionAsync();
+                            break;
                         case "preview": await PreviewDiffAsync(request.snapshotId, request.filePath); break;
                         case "restore": await RestoreSnapshotAsync(request.snapshotId, request.filePath); break;
                         case "openDiff": await OpenDiffAsync(request.snapshotId, request.filePath); break;
@@ -401,17 +425,8 @@ namespace ChronosHistoryVS
                         } catch { nativeFailed = true; }
 
                         if (nativeFailed || list.Count == 0) {
-                            string output = await RunGitCommandAsync(repoRoot, $"log --pretty=format:\"%H|%at|%an|%s\" -- \":(icase){relativePath}\"");
-                            if (!string.IsNullOrEmpty(output)) {
-                                var lines = output.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries);
-                                foreach (var line in lines) {
-                                    var parts = line.Trim('"').Split('|');
-                                    if (parts.Length >= 4) {
-                                        string msg = string.Join("|", parts.Skip(3));
-                                        list.Add(new Snapshot { id = parts[0], timestamp = long.Parse(parts[1]) * 1000, eventType = "git", label = msg, description = parts[2], filePath = filePath });
-                                    }
-                                }
-                            }
+                            string output = await RunGitCommandAsync(repoRoot, $"log {GitOutput.LogFormat} -- \":(icase){relativePath}\"");
+                            list = GitOutput.ParseLog(output, filePath);
                         }
                     }
                 } catch (Exception ex) { errorMsg = ex.Message; }
@@ -426,7 +441,7 @@ namespace ChronosHistoryVS
         private async Task<string> RunGitCommandAsync(string workingDirectory, string arguments)
         {
             try {
-                var startInfo = new System.Diagnostics.ProcessStartInfo { FileName = "git", Arguments = arguments, WorkingDirectory = workingDirectory, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, UseShellExecute = false, CreateNoWindow = true };
+                var startInfo = new System.Diagnostics.ProcessStartInfo { FileName = "git", Arguments = arguments, WorkingDirectory = workingDirectory, RedirectStandardOutput = true, StandardOutputEncoding = System.Text.Encoding.UTF8, UseShellExecute = false, CreateNoWindow = true };
                 using (var process = System.Diagnostics.Process.Start(startInfo)) {
                     string output = await process.StandardOutput.ReadToEndAsync();
                     process.WaitForExit();
@@ -645,8 +660,10 @@ namespace ChronosHistoryVS
             uint itemid;
             IVsMultiItemSelect multiSelect;
             selectionMonitor.GetCurrentSelection(out hierarchyPtr, out itemid, out multiSelect, out selectionContainerPtr);
+            if (selectionContainerPtr != IntPtr.Zero) Marshal.Release(selectionContainerPtr);
             if (hierarchyPtr != IntPtr.Zero) {
                 IVsHierarchy hierarchy = Marshal.GetObjectForIUnknown(hierarchyPtr) as IVsHierarchy;
+                Marshal.Release(hierarchyPtr);
                 if (hierarchy != null) {
                     try {
                         hierarchy.GetCanonicalName(itemid, out string path);

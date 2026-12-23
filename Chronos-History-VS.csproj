@@ -83,6 +83,7 @@
   <ItemGroup>
     <Compile Include="ChronosPackage.cs" />
     <Compile Include="ChronosOptionsPage.cs" />
+    <Compile Include="GitOutput.cs" />
     <Compile Include="HeatmapTagger.cs" />
     <Compile Include="HistoryFilter.cs" />
     <Compile Include="HistoryStorage.cs" />

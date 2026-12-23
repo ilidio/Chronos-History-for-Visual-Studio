@@ -1,2 +1,5 @@
 bin/
 Chronos-History-for-vs-code/
+obj/
+.DS_Store
+CaseTest/

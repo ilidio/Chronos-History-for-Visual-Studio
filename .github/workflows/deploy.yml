@@ -31,6 +31,9 @@ jobs:
       with:
         dotnet-version: '8.x' # Or appropriate version for runner tools
 
+    - name: Run logic tests
+      run: dotnet run --project tests/LogicTests -c Release
+
     - name: Restore NuGet Packages
       run: nuget restore Chronos-History-VS.sln
 

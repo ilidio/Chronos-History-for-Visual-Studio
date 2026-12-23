@@ -112,6 +112,17 @@ namespace ChronosHistoryVS
             }
         }
 
+        protected override void Dispose(bool disposing)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (disposing && rdtCookie != 0 && GetService(typeof(SVsRunningDocumentTable)) is IVsRunningDocumentTable rdt)
+            {
+                rdt.UnadviseRunningDocTableEvents(rdtCookie);
+                rdtCookie = 0;
+            }
+            base.Dispose(disposing);
+        }
+
         #region IVsRunningDocTableEvents Members
 
         public int OnAfterSave(uint docCookie)
@@ -127,6 +138,7 @@ namespace ChronosHistoryVS
             if (docData != IntPtr.Zero)
             {
                 object docDataObject = Marshal.GetObjectForIUnknown(docData);
+                Marshal.Release(docData); // GetDocumentInfo returns an AddRef'ed pointer
                 if (docDataObject is IVsTextLines textLines && !string.IsNullOrEmpty(filePath))
                 {
                     textLines.GetLineCount(out int lineCount);

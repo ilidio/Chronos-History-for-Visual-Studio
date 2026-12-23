@@ -154,6 +154,7 @@
                         <!-- Entries will be added here -->
                     </tbody>
                 </table>
+                <div id="notice" class="empty-state" style="display: none;"></div>
                 <div id="emptyState" class="empty-state" style="display: none;">
                     <h3>No history found</h3>
                     
@@ -187,7 +188,21 @@
         </div>
     </div>
 
+    <div id="commitModal" class="modal-overlay">
+        <div class="modal-content">
+            <div class="modal-header">Generated Commit Message</div>
+            <div class="modal-body">
+                <textarea id="commitText" rows="10" style="box-sizing: border-box; width: 100%; background: #1e1e1e; color: #ccc; border: none; padding: 8px;"></textarea>
+            </div>
+            <div class="modal-footer" style="gap: 8px;">
+                <button onclick="copyCommitMessage()">Copy</button>
+                <button onclick="closeCommitModal()">Close</button>
+            </div>
+        </div>
+    </div>
+
     <script>
+        const notice = document.getElementById('notice');
         const historyList = document.getElementById('historyList');
         const emptyState = document.getElementById('emptyState');
         const viewTitle = document.getElementById('viewTitle');
@@ -217,7 +232,8 @@
                     sendMessage('createLabel', { filePath: message.filePath, label: label });
                 }
             } else if (message.command === 'commitMessage') {
-                window.prompt("Generated Commit Message (copy and use in Git):", message.message);
+                document.getElementById('commitText').value = message.message;
+                document.getElementById('commitModal').style.display = 'flex';
             } else if (message.command === 'graphData') {
                 renderGraph(message);
             } else if (message.command === 'heatmapData') {
@@ -246,6 +262,15 @@
             modal.style.display = 'flex';
         }
 
+        function copyCommitMessage() {
+            document.getElementById('commitText').select();
+            document.execCommand('copy');
+        }
+
+        function closeCommitModal() {
+            document.getElementById('commitModal').style.display = 'none';
+        }
+
         function closeBranchModal() {
             document.getElementById('branchModal').style.display = 'none';
         }
@@ -257,6 +282,7 @@
         }
 
         function renderHistory(msg) {
+            notice.style.display = 'none';
             networkDiv.style.display = 'none';
             const snapshots = msg.data;
             // It's a file-specific view if we have a valid queryPath that isn't "Global" or "None"
@@ -365,11 +391,12 @@
             document.getElementById('btnCompareBranch').style.display = 'none';
             const snapshots = msg.fullHistory || [];
             if (snapshots.length === 0) {
-                renderEmptyState("No history found to graph.");
+                renderNotice("No history found to graph.");
                 return;
             }
 
             networkDiv.style.display = 'block';
+            notice.style.display = 'none';
             emptyState.style.display = 'none';
             historyList.innerHTML = '';
             
@@ -455,33 +482,25 @@
             });
         }
 
-        function renderEmptyState(text) {
+        function renderNotice(title, text) {
             networkDiv.style.display = 'none';
-            emptyState.style.display = 'flex';
-            emptyState.innerHTML = '<h3></h3>';
-            emptyState.querySelector('h3').textContent = text;
+            historyList.innerHTML = '';
+            emptyState.style.display = 'none';
+            notice.textContent = '';
+            const heading = document.createElement('h3');
+            heading.textContent = title;
+            notice.appendChild(heading);
+            if (text) {
+                const paragraph = document.createElement('p');
+                paragraph.textContent = text;
+                notice.appendChild(paragraph);
+            }
+            notice.style.display = 'flex';
         }
 
         function renderHeatmap(msg) {
             document.getElementById('btnCompareBranch').style.display = 'none';
-            networkDiv.style.display = 'none';
-            historyList.innerHTML = '';
-            emptyState.style.display = 'flex';
-            emptyState.innerHTML = `
-                <div style="width: 90%; max-width: 600px; padding: 20px;">
-                    <h3></h3>
-                    <p style="opacity: 0.7; font-size: 0.9em;">Heatmap visualization is being calculated...</p>
-                    <div style="margin-top: 20px; background: #2d2d2d; border-radius: 4px; padding: 15px; text-align: left;">
-                        <p style="font-size: 0.8em; line-height: 1.4;">
-                            The heatmap shows line-level activity by analyzing the frequency of changes in recent local snapshots. 
-                            Darker regions indicate more frequent modifications.
-                        </p>
-                    </div>
-                </div>
-            `;
-            emptyState.querySelector('h3').textContent = msg.title;
-            gitDiagnostics.style.display = 'none';
-            localDiagnostics.style.display = 'none';
+            renderNotice(msg.title, msg.enabled ? 'Lines are colored by the date of their last change, according to git blame.' : '');
         }
 
         function refresh() {

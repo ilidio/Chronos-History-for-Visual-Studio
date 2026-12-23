@@ -26,7 +26,7 @@ A Visual Studio 2022 (VSIX) extension that records local file snapshots on every
 
 ## AI & utilities
 
-- **AI Commit Messages** — Conventional Commit drafts generated from recent local history using Google Gemini (default model `gemini-2.0-flash`).
+- **AI Commit Messages** — Conventional Commit drafts generated from recent local history using Google Gemini (default model `gemini-3.8-flash`).
 - **Put Label** — manual named checkpoints for milestones.
 - **Export / Import History** — backup or restore the full local history as a portable ZIP.
 
@@ -48,4 +48,4 @@ A Visual Studio 2022 (VSIX) extension that records local file snapshots on every
 
 - Visual Studio 2022 (Community/Pro/Enterprise), Windows x64 and ARM64.
 - C# / .NET Framework 4.7.2; WPF tool window hosting a WebView2 frontend (`Resources/webview/history.html`).
-- Current VSIX version: 1.2.8.
+- Current VSIX version: 1.2.9.
