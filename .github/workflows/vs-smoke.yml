@@ -1,0 +1,36 @@
+# End-to-end test: installs the VSIX into a real Visual Studio and drives it.
+name: Visual Studio smoke test
+
+on:
+  push:
+    branches:
+      - 'test/**'
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@v6
+    - uses: microsoft/setup-msbuild@v3
+    - uses: actions/setup-node@v5
+      with:
+        node-version: '22'
+    - name: Build VSIX
+      run: |
+        nuget restore Chronos-History-VS.sln
+        msbuild Chronos-History-VS.sln /p:Configuration=Release /p:DeployExtension=false /t:Build
+        msbuild Chronos-History-VS.csproj /p:Configuration=Release /p:DeployExtension=false /t:CreateVsixContainer /p:ZipPackageCompressionLevel=Normal
+    - name: Drive Visual Studio
+      shell: powershell
+      run: tests/vs-smoke/smoke.ps1 -Out "$env:RUNNER_TEMP\smoke"
+    - name: Upload screenshots and logs
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: vs-smoke
+        path: ${{ runner.temp }}/smoke
