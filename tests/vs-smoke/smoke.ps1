@@ -385,14 +385,19 @@ try {
 
     Step 'compare with branch' {
         Open $calc
+        Remove-Item "$env:TEMP\Chronos_base_*" -ErrorAction SilentlyContinue
+        $before = Com { $script:dte.Windows.Count }
         Command 0x112
         WaitPanel { param($p) $p.branch } 'branch list not shown' | Out-Null
         Js "(() => { [...document.querySelectorAll('.branch-item')].find(b => b.textContent === 'base').click(); return true; })()" | Out-Null
         Start-Sleep 5
-        $captions = @(Com { $script:dte.Windows | ForEach-Object { $_.Caption } })
-        $diff = @($captions | Where-Object { $_ -match 'Branch: base' })
-        Assert ($diff.Count -gt 0) "no diff window among: $($captions -join '; ')"
-        $diff[0]
+        # Window captions come back empty from Visual Studio 2026, so look at what was compared.
+        $left = Get-ChildItem "$env:TEMP\Chronos_base_*" | Select-Object -First 1
+        Assert $left 'the branch version was never written for the diff'
+        Assert ((Get-Content $left.FullName -Raw) -notmatch 'Sub') 'the left side is not the version of the base branch'
+        $after = Com { $script:dte.Windows.Count }
+        Assert ($after -gt $before) "no window was opened ($before before, $after after)"
+        "$($left.Name), windows $before -> $after"
     }
 
     Step 'heatmap on and off' {
