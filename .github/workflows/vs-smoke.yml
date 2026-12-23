@@ -26,6 +26,7 @@ jobs:
         msbuild Chronos-History-VS.sln /p:Configuration=Release /p:DeployExtension=false /t:Build
         msbuild Chronos-History-VS.csproj /p:Configuration=Release /p:DeployExtension=false /t:CreateVsixContainer /p:ZipPackageCompressionLevel=Normal
     - name: Drive Visual Studio
+      timeout-minutes: 20
       shell: powershell
       run: tests/vs-smoke/smoke.ps1 -Out "$env:RUNNER_TEMP\smoke"
     - name: Upload screenshots and logs

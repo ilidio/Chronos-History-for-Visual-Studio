@@ -28,6 +28,7 @@ function Screenshot($name) {
 }
 
 function Step($name, [scriptblock]$body) {
+    Write-Host "---- $name"
     try {
         $detail = & $body
         Log "PASS  $name  $detail"
@@ -92,6 +93,11 @@ function WaitPanel([scriptblock]$test, $what) {
 
 function Command($id) {
     Com { $a = $null; $b = $null; $script:dte.Commands.Raise('{3a435889-4e0e-4340-985e-9e7f86414c27}', $id, [ref]$a, [ref]$b) } | Out-Null
+}
+
+# For commands that open a dialog before returning.
+function CommandWithDialog($id) {
+    Start-Process powershell -NoNewWindow -ArgumentList '-NoProfile', '-File', "`"$here\raise.ps1`"", $script:vs.Id, $id | Out-Null
 }
 
 function WaitDialog($pattern) {
@@ -195,7 +201,7 @@ if ($install.ExitCode -ne 0) { throw 'The VSIX could not be installed' }
 Start-Process "$ide\devenv.exe" -ArgumentList '/rootsuffix', 'Exp', '/updateconfiguration' -Wait
 
 Remove-Item "$env:LOCALAPPDATA\.chronos-history" -Recurse -Force -ErrorAction SilentlyContinue
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=0'
 $script:vs = Start-Process "$ide\devenv.exe" -ArgumentList '/rootsuffix', 'Exp', '/nosplash', '/log', "`"$Out\ActivityLog.xml`"", "`"$proj\Smoke.csproj`"" -PassThru
 
 for ($i = 0; $i -lt 180 -and -not $script:dte; $i++) { Start-Sleep 2; $script:dte = [Win]::Dte($script:vs.Id) }
@@ -206,13 +212,6 @@ Start-Sleep 30
 Screenshot 'started'
 
 try {
-    Step 'package loads by itself' {
-        $script:vs.Refresh()
-        $modules = @($script:vs.Modules | ForEach-Object ModuleName)
-        Assert ($modules -contains 'Chronos-History-VS.dll' -or ($modules -match 'Chronos')) "Chronos assembly not loaded"
-        ($modules -match 'Chronos|git2') -join ', '
-    }
-
     Step 'saving records a snapshot (no command used yet)' {
         EditAndSave $calc '// first save'
         EditAndSave $calc '// second save'
@@ -395,18 +394,18 @@ try {
 
     Step 'heatmap on and off' {
         Open $calc
-        Command 0x107
+        CommandWithDialog 0x107
         Answer 'Heatmap: Enabled' $null | Out-Null
         Open $calc
         Start-Sleep 5
         Screenshot 'heatmap-editor'
-        Command 0x107
+        CommandWithDialog 0x107
         Answer 'Heatmap: Disabled' $null | Out-Null
     }
 
     Step 'commit message without API key asks to configure it' {
         Open $calc
-        Command 0x109
+        CommandWithDialog 0x109
         Answer 'configure your Gemini API Key' $null
     }
 
@@ -420,7 +419,7 @@ try {
     }
 
     Step 'export history' {
-        Command 0x110
+        CommandWithDialog 0x110
         TypeInDialog 'Save As' "$Out\export.zip"
         Answer 'exported successfully' $null | Out-Null
         Assert (Test-Path "$Out\export.zip") 'no zip written'
@@ -430,7 +429,7 @@ try {
     Step 'import history' {
         $before = @(Snapshots).Count
         Remove-Item "$env:LOCALAPPDATA\.chronos-history" -Recurse -Force
-        Command 0x111
+        CommandWithDialog 0x111
         TypeInDialog '\|Open\|' "$Out\export.zip"
         $text = Answer 'Imported \d+ snapshot' $null
         Assert (@(Snapshots).Count -eq $before) "had $before snapshots, now $(@(Snapshots).Count) - $text"

@@ -2,6 +2,7 @@
 //   node cdp.mjs eval <file.js>    evaluate and print the result as JSON
 //   node cdp.mjs prompt <answer>   wait for a script dialog and accept it
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const [mode, arg] = process.argv.slice(2);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -9,13 +10,17 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function findPage() {
   for (let i = 0; i < 60; i++) {
     try {
-      const targets = await (await fetch('http://127.0.0.1:9222/json')).json();
+      // Port 0 makes this browser process choose a free port and write it to its own data
+      // folder. A fixed one would be taken by the WebView2 panels of Visual Studio itself.
+      const portFile = join(process.env.TEMP, 'ChronosHistoryVS_WebView2', 'EBWebView', 'DevToolsActivePort');
+      const port = readFileSync(portFile, 'utf8').split('\n')[0].trim();
+      const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
       const page = targets.find(t => t.url.includes('history.html'));
       if (page) return page;
     } catch { }
     await sleep(500);
   }
-  throw new Error('The Chronos WebView2 page was not found on port 9222');
+  throw new Error('The Chronos WebView2 page was not found');
 }
 
 const ws = new WebSocket((await findPage()).webSocketDebuggerUrl);
