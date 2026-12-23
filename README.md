@@ -9,6 +9,7 @@ Chronos History is a professional-grade time-travel extension for Visual Studio 
 - **History for Selection:** Precision tracking. Highlight a block of code to see its specific evolution over time, even as lines shift.
 - **Project History:** A global "Activity Feed" showing all modifications across every file in your project.
 - **Recent Changes:** Quick access to your last 50 modifications for rapid context switching.
+- **Preview, Diff & Restore:** From any snapshot, preview the change, open a side-by-side diff, or instantly restore the file to that point in time.
 
 ### 🌿 Advanced Git Integration
 - **Show Git History:** Full file-level commit history directly in the Chronos view.
@@ -51,10 +52,15 @@ Chronos History
 
 ## ⚙️ Configuration
 
-Configure the AI and other settings in **Tools -> Options -> Chronos History -> AI Settings**:
+Configure the extension in **Tools -> Options -> Chronos History**.
+
+**AI Settings:**
 - **Gemini API Key:** Your secret key from [Google AI Studio](https://aistudio.google.com/).
 - **Model:** Choose your preferred model (Default: `gemini-2.0-flash`).
 - **Language:** Set the language for generated commit messages.
+
+**Storage Settings:**
+- **Save In Project Folder:** When enabled, history is stored in a `.history` folder in the project root instead of the global extension storage (`%LOCALAPPDATA%\.chronos-history`).
 
 ## 📦 Installation & Requirements
 - **Visual Studio:** 2022 (Community, Pro, or Enterprise).
