@@ -32,10 +32,8 @@ static class Program
     {
         string global = Path.Combine(home, "rules-store");
         string repo = Path.Combine(home, "rules"), app = Path.Combine(repo, "App");
-        Directory.CreateDirectory(Path.Combine(repo, ".git"));
         Directory.CreateDirectory(app);
-        Func<string, Task<string>> resolve = f => Task.FromResult(ProjectRootResolver.Resolve(f, null, app));
-        var storage = Make(global, resolve);
+        var storage = Make(global, _ => Task.FromResult(app));
 
         // exclusions
         string[] secrets = { ".env", ".env.local", "a.pem", "A.KEY", "c.pfx", "c.p12", "k.snk", "id_rsa", "id_ed25519.pub", "secrets.json", "site.publishsettings" };
@@ -49,39 +47,6 @@ static class Program
         Check("excluded files are not saved", await storage.SaveSnapshotAsync(Path.Combine(repo, ".env"), "s", "save") == null
             && await storage.SaveSnapshotAsync(Path.Combine(repo, "a.log"), "s", "label", "l") == null
             && await storage.SaveSnapshotAsync(Path.Combine(app, "bin", "a.cs"), "s", "save") == null);
-
-        // root resolution and VS Code's form of the path
-        Check("repository root wins over project dir", ProjectRootResolver.Resolve(Path.Combine(app, "a.cs"), null, app) == repo);
-        string loose = Path.Combine(home, "loose"), inner = Path.Combine(loose, "p", "q");
-        Check("solution, project, then parent", ProjectRootResolver.Resolve(Path.Combine(inner, "a.cs"), loose, Path.Combine(loose, "p")) == loose
-            && ProjectRootResolver.Resolve(Path.Combine(inner, "a.cs"), null, Path.Combine(loose, "p")) == Path.Combine(loose, "p")
-            && ProjectRootResolver.Resolve(Path.Combine(inner, "a.cs"), null, null) == inner);
-        Check("drive letter lower-cased", ProjectRootResolver.NormalizeRoot("C:\\Src\\App\\") == "c:\\Src\\App" && ProjectRootResolver.NormalizeRoot("C:\\") == "c:\\");
-
-        // history written when the .csproj folder was the root
-        string file = Path.Combine(app, "a.cs");
-        var old = Make(global, _ => Task.FromResult(app));
-        var oldSnapshot = await old.SaveSnapshotAsync(file, "v1", "save");
-        await Task.Delay(5);
-        await storage.SaveSnapshotAsync(file, "v2", "save");
-        var fresh = Make(global, resolve);
-        var history = await fresh.GetHistoryForFileAsync(file);
-        Check("file history includes the old root", history.Count == 2 && history[1].id == oldSnapshot.id);
-        Check("old entry content and target", await fresh.GetSnapshotContentAsync(history[1]) == "v1" && await fresh.ResolveSnapshotFilePathAsync(oldSnapshot.id) == file);
-        var project = await Make(global, resolve).GetProjectHistoryAsync(Path.Combine(repo, "other.cs"));
-        Check("project history includes the old root, one path per file", project.Count == 2 && project.All(s => s.filePath == "App/a.cs"));
-        Check("cached old entry unchanged", (await old.GetHistoryForFileAsync(file)).Any(s => s.id == oldSnapshot.id && s.filePath == "a.cs"));
-
-        // the same with .history folders
-        string repo2 = Path.Combine(home, "rules2"), app2 = Path.Combine(repo2, "App"), file2 = Path.Combine(app2, "b.cs");
-        Directory.CreateDirectory(Path.Combine(repo2, ".git"));
-        Directory.CreateDirectory(app2);
-        var oldLocal = Make(global, _ => Task.FromResult(app2));
-        oldLocal.Settings = new ChronosOptionsPage { SaveInProjectFolder = true };
-        await oldLocal.SaveSnapshotAsync(file2, "old", "save");
-        Func<string, Task<string>> resolve2 = f => Task.FromResult(ProjectRootResolver.Resolve(f, null, app2));
-        Check("old .history folder found", (await Make(global, resolve2).GetHistoryForFileAsync(file2)).Count == 1
-            && (await Make(global, resolve2).GetProjectHistoryAsync(Path.Combine(repo2, "x.cs"))).Count == 1);
 
         // retention
         string repo3 = Path.Combine(home, "rules3"), r = Path.Combine(repo3, "r.txt");

@@ -44,20 +44,34 @@ namespace ChronosHistoryVS
                 var dte = (EnvDTE.DTE)await GetServiceAsync(typeof(EnvDTE.DTE));
                 if (dte == null || string.IsNullOrEmpty(filePath)) return null;
 
-                string solutionDir = null, projectDir = null;
-                try {
-                    // In "Open Folder" mode the solution name is the folder itself.
-                    string solution = dte.Solution.FullName;
-                    if (!string.IsNullOrEmpty(solution))
-                        solutionDir = Directory.Exists(solution) ? solution : Path.GetDirectoryName(solution);
-                } catch { }
                 try {
                     var item = dte.Solution.FindProjectItem(filePath);
-                    string project = item?.ContainingProject?.FullName;
-                    if (!string.IsNullOrEmpty(project)) projectDir = Path.GetDirectoryName(project);
+                    if (item != null && item.ContainingProject != null) {
+                        string projectDir = Path.GetDirectoryName(item.ContainingProject.FullName);
+                        // Linked files live outside the project folder; their relative path
+                        // would be lost, so they fall through to the search below.
+                        if (!string.IsNullOrEmpty(projectDir) && Directory.Exists(projectDir)
+                            && filePath.StartsWith(projectDir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) {
+                            return projectDir;
+                        }
+                    }
                 } catch { }
 
-                return ProjectRootResolver.Resolve(filePath, solutionDir, projectDir);
+                // Fallback: search for .git or just parent dir
+                try {
+                    string current = Path.GetDirectoryName(filePath);
+                    while (!string.IsNullOrEmpty(current)) {
+                        if (Directory.Exists(Path.Combine(current, ".git"))) return current;
+                        if (Directory.Exists(Path.Combine(current, ".hg"))) return current;
+                        if (Directory.Exists(Path.Combine(current, ".svn"))) return current;
+                        
+                        var parent = Directory.GetParent(current);
+                        if (parent == null) break;
+                        current = parent.FullName;
+                    }
+                } catch { }
+
+                return Path.GetDirectoryName(filePath);
             };
 
             // Register for document events

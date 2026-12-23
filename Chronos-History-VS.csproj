@@ -86,11 +86,10 @@
     <Compile Include="ChronosOptionsPage.cs" />
     <Compile Include="ExclusionPolicy.cs" />
     <Compile Include="GitOutput.cs" />
-    <Compile Include="ProjectRootResolver.cs" />
     <Compile Include="HeatmapTagger.cs" />
     <Compile Include="HistoryFilter.cs" />
     <Compile Include="HistoryStorage.cs" />
-    <Compile Include="HistoryStorage.Stores.cs">
+    <Compile Include="HistoryStorage.Retention.cs">
       <DependentUpon>HistoryStorage.cs</DependentUpon>
     </Compile>
     <Compile Include="HistoryStorage.Features.cs" />

@@ -66,7 +66,7 @@ namespace ChronosHistoryVS
                     current = Path.Combine(current, part);
                     if ((File.Exists(current) || Directory.Exists(current)) && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return null;
                 }
-                return ProjectRootResolver.ToLocalPath(full);
+                return full;
             }
             catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is IOException || ex is UnauthorizedAccessException)
             {
