@@ -205,8 +205,8 @@ $script:vs = Start-Process "$ide\devenv.exe" -ArgumentList '/rootsuffix', 'Exp',
 
 for ($i = 0; $i -lt 180 -and -not $script:dte; $i++) { Start-Sleep 2; $script:dte = [Win]::Dte($script:vs.Id) }
 if (-not $script:dte) { Screenshot 'no-dte'; throw 'Visual Studio did not register its automation object' }
-Com { $script:dte.MainWindow.WindowState = 2 } | Out-Null
 for ($i = 0; $i -lt 90; $i++) { if ((Com { $script:dte.Solution.Projects.Count }) -gt 0) { break }; Start-Sleep 2 }
+try { Com { $script:dte.MainWindow.WindowState = 2 } | Out-Null } catch { Log "  (could not maximise: $_)" }
 Start-Sleep 30
 Screenshot 'started'
 
