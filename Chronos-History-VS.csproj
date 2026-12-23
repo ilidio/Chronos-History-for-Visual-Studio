@@ -81,13 +81,18 @@
     </None>
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="AiContext.cs" />
     <Compile Include="ChronosPackage.cs" />
     <Compile Include="ChronosOptionsPage.cs" />
+    <Compile Include="ExclusionPolicy.cs" />
     <Compile Include="GitOutput.cs" />
     <Compile Include="HeatmapTagger.cs" />
     <Compile Include="HistoryFilter.cs" />
     <Compile Include="HistoryStorage.cs" />
     <Compile Include="HistoryToolWindowControl.xaml.cs">
+      <DependentUpon>HistoryToolWindowControl.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="HistoryToolWindowControl.Ai.cs">
       <DependentUpon>HistoryToolWindowControl.xaml</DependentUpon>
     </Compile>
     <Compile Include="Properties\AssemblyInfo.cs" />

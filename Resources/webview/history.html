@@ -137,6 +137,7 @@
             <button onclick="refresh()">Refresh</button>
             <button onclick="openDiff()">Open Diff</button>
             <button onclick="restore()">Restore</button>
+            <button onclick="explainChange()">Explain</button>
             <button id="btnCompareBranch" onclick="compareWithBranch()" style="display:none">Compare with Branch</button>
         </div>
         <div class="sidebar">
@@ -201,6 +202,16 @@
         </div>
     </div>
 
+    <div id="explainModal" class="modal-overlay">
+        <div class="modal-content" style="max-width: 700px;">
+            <div class="modal-header">AI Explanation</div>
+            <div id="explainText" class="modal-body" style="padding: 12px; white-space: pre-wrap; font-size: 0.85em;"></div>
+            <div class="modal-footer">
+                <button onclick="closeExplainModal()">Close</button>
+            </div>
+        </div>
+    </div>
+
     <script>
         const notice = document.getElementById('notice');
         const historyList = document.getElementById('historyList');
@@ -234,6 +245,9 @@
             } else if (message.command === 'commitMessage') {
                 document.getElementById('commitText').value = message.message;
                 document.getElementById('commitModal').style.display = 'flex';
+            } else if (message.command === 'explanation') {
+                document.getElementById('explainText').textContent = message.message;
+                document.getElementById('explainModal').style.display = 'flex';
             } else if (message.command === 'graphData') {
                 renderGraph(message);
             } else if (message.command === 'heatmapData') {
@@ -519,6 +533,16 @@
             }
         }
         
+        function explainChange() {
+            if (selectedId) {
+                sendMessage('explain', { snapshotId: selectedId, filePath: selectedPath });
+            }
+        }
+
+        function closeExplainModal() {
+            document.getElementById('explainModal').style.display = 'none';
+        }
+
         function compareWithBranch() {
             sendMessage('compareWithBranch');
         }

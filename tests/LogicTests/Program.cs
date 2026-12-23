@@ -118,6 +118,8 @@ static class Program
         var selection = await new HistoryFilter(fresh).FilterGitHistoryForSelectionAsync("x", new SelectionRange(0, 0), repo, "a\u00e7\u00e3o.txt");
         Check("git selection history", selection.Count == 1 && selection[0].id == log[0].id);
 
+        await AiTests.RunAsync(home, Git, Check);
+
         Console.WriteLine(failed == 0 ? "All checks passed." : failed + " check(s) failed.");
         return failed;
     }
