@@ -10,7 +10,7 @@ using System.Threading.Tasks;
 
 namespace ChronosHistoryVS
 {
-    public class HistoryStorage
+    public partial class HistoryStorage
     {
         // Shared cross-tool root: %LOCALAPPDATA%\.chronos-history (Windows) — the same
         // location used by the Chronos VS Code extension and the Chronos Diff App.
@@ -74,6 +74,9 @@ namespace ChronosHistoryVS
                 try { projectRoot = await GetProjectRoot(filePath); } catch { }
             }
 
+            // Hashed and stored in the same form as VS Code's, so both tools share the folder.
+            projectRoot = ProjectRootResolver.NormalizeRoot(projectRoot);
+
             string storageRoot;
             if (Settings != null && Settings.SaveInProjectFolder && !string.IsNullOrEmpty(projectRoot))
             {
@@ -81,9 +84,7 @@ namespace ChronosHistoryVS
             }
             else if (!string.IsNullOrEmpty(projectRoot))
             {
-                string name = Path.GetFileName(projectRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-                string hash = GenerateProjectHash(projectRoot);
-                storageRoot = Path.Combine(globalStorageRoot, $"{name}-{hash}");
+                storageRoot = SharedStoreFor(projectRoot);
             }
             else
             {
@@ -346,7 +347,8 @@ namespace ChronosHistoryVS
                     if (registry.workspaces == null) registry.workspaces = new List<WorkspaceMetadata>();
                 }
 
-                int existing = registry.workspaces.FindIndex(w => w.id == workspace.id || w.rootPath == workspace.rootPath);
+                int existing = registry.workspaces.FindIndex(w => w.id == workspace.id
+                    || ProjectRootResolver.NormalizeRoot(w.rootPath) == ProjectRootResolver.NormalizeRoot(workspace.rootPath));
                 if (existing >= 0) registry.workspaces[existing] = workspace;
                 else registry.workspaces.Add(workspace);
 
@@ -362,6 +364,7 @@ namespace ChronosHistoryVS
             await InitAsync();
 
             var ctx = await GetContextAsync(filePath);
+            if (ExclusionPolicy.IsSecretFile(filePath) || ExclusionPolicy.IsExcluded(ctx.relativePath, Settings?.ExcludePatterns)) return null;
             try
             {
                 return await LockedAsync(() => AddSnapshotAsync(ctx, content, eventType, label, description));
@@ -415,8 +418,11 @@ namespace ChronosHistoryVS
             };
 
             index.snapshots.Add(snapshot);
+            // Only a project's own store is pruned.
+            var pruned = ctx.projectRoot == null ? new List<Snapshot>() : Prune(index, root);
             await RegisterWorkspaceAsync(index, ctx.projectRoot);
             await SaveIndexAsync(index, indexUri);
+            DeleteBlobs(root, pruned, index);
 
             return snapshot;
         }
@@ -434,11 +440,19 @@ namespace ChronosHistoryVS
             {
                 var results = new List<Snapshot>();
 
-                foreach (var root in EnumerateRootsForFile(ctx.storageRoot))
+                // Relative paths are matched against the root each store was written for.
+                var stores = new List<(string store, string relativePath)> { (ctx.storageRoot, normalizedRel) };
+                stores.AddRange(FindStoresForFile(filePath));
+                // The shared and legacy roots only ever match absolute paths.
+                stores.Add((globalStorageRoot, null));
+                if (Directory.Exists(legacyStorageRoot)) stores.Add((legacyStorageRoot, null));
+
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (store, relativePath) in stores)
                 {
-                    var snapshots = await ReadSnapshotsAsync(root);
-                    bool ownRoot = string.Equals(root, ctx.storageRoot, StringComparison.OrdinalIgnoreCase);
-                    results.AddRange(snapshots.Where(s => PathMatches(s.filePath, normalizedRel, normalizedAbs, ownRoot)));
+                    if (string.IsNullOrEmpty(store) || !seen.Add(store)) continue;
+                    var snapshots = await ReadSnapshotsAsync(store);
+                    results.AddRange(snapshots.Where(s => PathMatches(s.filePath, relativePath, normalizedAbs, relativePath != null)));
                 }
 
                 return results
@@ -447,16 +461,6 @@ namespace ChronosHistoryVS
                     .OrderByDescending(s => s.timestamp)
                     .ToList();
             });
-        }
-
-        // Storage roots to consult for a single file: its own project root, the shared
-        // global root, and the legacy root (read-only fallback).
-        private IEnumerable<string> EnumerateRootsForFile(string storageRoot)
-        {
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (!string.IsNullOrEmpty(storageRoot) && seen.Add(storageRoot)) yield return storageRoot;
-            if (seen.Add(globalStorageRoot)) yield return globalStorageRoot;
-            if (Directory.Exists(legacyStorageRoot) && seen.Add(legacyStorageRoot)) yield return legacyStorageRoot;
         }
 
         public async Task<List<Snapshot>> GetAllHistoryAsync()
@@ -488,6 +492,11 @@ namespace ChronosHistoryVS
             return await LockedAsync(async () =>
             {
                 var results = new List<Snapshot>(await ReadSnapshotsAsync(ctx.storageRoot));
+                foreach (var (store, root) in await FindStoresInProjectAsync(ctx.projectRoot))
+                {
+                    if (string.Equals(store, ctx.storageRoot, StringComparison.OrdinalIgnoreCase)) continue;
+                    results.AddRange((await ReadSnapshotsAsync(store)).Select(s => Rebase(s, root, ctx.projectRoot)));
+                }
                 if (Directory.Exists(legacyStorageRoot))
                 {
                     string prefix = GetNormalizedPath(ctx.projectRoot).TrimEnd('/') + "/";

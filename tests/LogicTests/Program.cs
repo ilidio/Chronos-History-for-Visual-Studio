@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 using ChronosHistoryVS;
 
 namespace System.Windows { class Stub { } }
-namespace ChronosHistoryVS { public class ChronosOptionsPage { public bool SaveInProjectFolder { get; set; } } }
+namespace ChronosHistoryVS { public class ChronosOptionsPage { public bool SaveInProjectFolder { get; set; } public string ExcludePatterns { get; set; } public int MaxDays { get; set; } public int MaxSizeMB { get; set; } } }
 
 static class Program
 {
@@ -26,6 +26,93 @@ static class Program
             if (process.ExitCode != 0) throw new Exception("git " + args + " failed");
             return output;
         }
+    }
+
+    static async Task StorageRules(string home)
+    {
+        string global = Path.Combine(home, "rules-store");
+        string repo = Path.Combine(home, "rules"), app = Path.Combine(repo, "App");
+        Directory.CreateDirectory(Path.Combine(repo, ".git"));
+        Directory.CreateDirectory(app);
+        Func<string, Task<string>> resolve = f => Task.FromResult(ProjectRootResolver.Resolve(f, null, app));
+        var storage = Make(global, resolve);
+
+        // exclusions
+        string[] secrets = { ".env", ".env.local", "a.pem", "A.KEY", "c.pfx", "c.p12", "k.snk", "id_rsa", "id_ed25519.pub", "secrets.json", "site.publishsettings" };
+        Check("secret names", secrets.All(n => ExclusionPolicy.IsSecretFile("x/" + n)) && ExclusionPolicy.IsSecretFile("c:\\x\\.env")
+            && !ExclusionPolicy.IsSecretFile("environment.cs") && !ExclusionPolicy.IsSecretFile("keys.cs"));
+        Check("excluded folders", new[] { "bin/a.cs", "App/obj/a.cs", "node_modules/x/i.js", ".history/x", ".vs/s.json" }.All(f => ExclusionPolicy.IsExcluded(f, null))
+            && !ExclusionPolicy.IsExcluded("src/bin.cs", null));
+        Check("user patterns", ExclusionPolicy.IsExcluded("src/a.log", "*.log") && ExclusionPolicy.IsExcluded("App/private/k.txt", "App/private")
+            && ExclusionPolicy.IsExcluded("a/b/gen/x.cs", "**/gen/**") && !ExclusionPolicy.IsExcluded("src/a.cs", "*.log; private/**"));
+        storage.Settings = new ChronosOptionsPage { ExcludePatterns = "*.log" };
+        Check("excluded files are not saved", await storage.SaveSnapshotAsync(Path.Combine(repo, ".env"), "s", "save") == null
+            && await storage.SaveSnapshotAsync(Path.Combine(repo, "a.log"), "s", "label", "l") == null
+            && await storage.SaveSnapshotAsync(Path.Combine(app, "bin", "a.cs"), "s", "save") == null);
+
+        // root resolution and VS Code's form of the path
+        Check("repository root wins over project dir", ProjectRootResolver.Resolve(Path.Combine(app, "a.cs"), null, app) == repo);
+        string loose = Path.Combine(home, "loose"), inner = Path.Combine(loose, "p", "q");
+        Check("solution, project, then parent", ProjectRootResolver.Resolve(Path.Combine(inner, "a.cs"), loose, Path.Combine(loose, "p")) == loose
+            && ProjectRootResolver.Resolve(Path.Combine(inner, "a.cs"), null, Path.Combine(loose, "p")) == Path.Combine(loose, "p")
+            && ProjectRootResolver.Resolve(Path.Combine(inner, "a.cs"), null, null) == inner);
+        Check("drive letter lower-cased", ProjectRootResolver.NormalizeRoot("C:\\Src\\App\\") == "c:\\Src\\App" && ProjectRootResolver.NormalizeRoot("C:\\") == "c:\\");
+
+        // history written when the .csproj folder was the root
+        string file = Path.Combine(app, "a.cs");
+        var old = Make(global, _ => Task.FromResult(app));
+        var oldSnapshot = await old.SaveSnapshotAsync(file, "v1", "save");
+        await Task.Delay(5);
+        await storage.SaveSnapshotAsync(file, "v2", "save");
+        var fresh = Make(global, resolve);
+        var history = await fresh.GetHistoryForFileAsync(file);
+        Check("file history includes the old root", history.Count == 2 && history[1].id == oldSnapshot.id);
+        Check("old entry content and target", await fresh.GetSnapshotContentAsync(history[1]) == "v1" && await fresh.ResolveSnapshotFilePathAsync(oldSnapshot.id) == file);
+        var project = await Make(global, resolve).GetProjectHistoryAsync(Path.Combine(repo, "other.cs"));
+        Check("project history includes the old root, one path per file", project.Count == 2 && project.All(s => s.filePath == "App/a.cs"));
+        Check("cached old entry unchanged", (await old.GetHistoryForFileAsync(file)).Any(s => s.id == oldSnapshot.id && s.filePath == "a.cs"));
+
+        // the same with .history folders
+        string repo2 = Path.Combine(home, "rules2"), app2 = Path.Combine(repo2, "App"), file2 = Path.Combine(app2, "b.cs");
+        Directory.CreateDirectory(Path.Combine(repo2, ".git"));
+        Directory.CreateDirectory(app2);
+        var oldLocal = Make(global, _ => Task.FromResult(app2));
+        oldLocal.Settings = new ChronosOptionsPage { SaveInProjectFolder = true };
+        await oldLocal.SaveSnapshotAsync(file2, "old", "save");
+        Func<string, Task<string>> resolve2 = f => Task.FromResult(ProjectRootResolver.Resolve(f, null, app2));
+        Check("old .history folder found", (await Make(global, resolve2).GetHistoryForFileAsync(file2)).Count == 1
+            && (await Make(global, resolve2).GetProjectHistoryAsync(Path.Combine(repo2, "x.cs"))).Count == 1);
+
+        // retention
+        string repo3 = Path.Combine(home, "rules3"), r = Path.Combine(repo3, "r.txt");
+        Directory.CreateDirectory(repo3);
+        var keep = Make(global, _ => Task.FromResult(repo3));
+        var label = await keep.SaveSnapshotAsync(r, "label", "label", "l");
+        var pinned = await keep.SaveSnapshotAsync(r, "pinned", "save");
+        var aged = await keep.SaveSnapshotAsync(r, "aged", "save");
+        var only = await keep.SaveSnapshotAsync(Path.Combine(repo3, "only.txt"), "only", "save");
+        string store = Path.GetDirectoryName(Directory.GetFiles(global, aged.storagePath, SearchOption.AllDirectories)[0]);
+        string indexPath = Path.Combine(store, "index.json");
+        var index = System.Text.Json.JsonSerializer.Deserialize<HistoryIndex>(File.ReadAllText(indexPath));
+        foreach (var s in index.snapshots) { s.timestamp -= 100L * 24 * 60 * 60 * 1000; s.pinned = s.id == pinned.id; }
+        File.WriteAllText(indexPath, System.Text.Json.JsonSerializer.Serialize(index));
+        keep.Settings = new ChronosOptionsPage();
+        await keep.SaveSnapshotAsync(r, "no limits", "save");
+        Check("no limit, nothing deleted", File.Exists(Path.Combine(store, aged.storagePath)) && (await keep.GetProjectHistoryAsync(r)).Count == 5);
+        keep.Settings = new ChronosOptionsPage { MaxDays = 30 };
+        await keep.SaveSnapshotAsync(r, "with limit", "save");
+        var left = (await keep.GetProjectHistoryAsync(r)).Select(s => s.id).ToList();
+        Check("old entries pruned with their content", !left.Contains(aged.id) && !File.Exists(Path.Combine(store, aged.storagePath)));
+        Check("labels, pinned and newest per file kept", left.Contains(label.id) && left.Contains(pinned.id) && left.Contains(only.id)
+            && File.Exists(Path.Combine(store, pinned.storagePath)));
+
+        string big = new string('x', 700 * 1024);
+        keep.Settings = new ChronosOptionsPage { MaxSizeMB = 1 };
+        var first = await keep.SaveSnapshotAsync(r, big + "1", "save");
+        await Task.Delay(5);
+        var newest = await keep.SaveSnapshotAsync(r, big + "2", "save");
+        var sized = (await keep.GetProjectHistoryAsync(r)).Select(s => s.id).ToList();
+        Check("size limit drops the oldest first", !sized.Contains(first.id) && sized.Contains(newest.id) && sized.Contains(pinned.id));
     }
 
     static async Task<int> Main()
@@ -117,6 +204,8 @@ static class Program
         Check("blame dates every line, repeated commits included", blame.Count == 3 && blame[0] == log[0].timestamp && blame[1] == log[0].timestamp);
         var selection = await new HistoryFilter(fresh).FilterGitHistoryForSelectionAsync("x", new SelectionRange(0, 0), repo, "a\u00e7\u00e3o.txt");
         Check("git selection history", selection.Count == 1 && selection[0].id == log[0].id);
+
+        await StorageRules(home);
 
         Console.WriteLine(failed == 0 ? "All checks passed." : failed + " check(s) failed.");
         return failed;

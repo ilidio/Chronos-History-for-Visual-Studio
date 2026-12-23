@@ -49,5 +49,20 @@ namespace ChronosHistoryVS
             get => saveInProjectFolder;
             set => saveInProjectFolder = value;
         }
+
+        [Category("Storage Settings")]
+        [DisplayName("Exclude Patterns")]
+        [Description("Extra files or folders to leave out of history, separated by ';' (for example *.log;secrets/**). Secret files (.env, keys, certificates) and build folders are always excluded.")]
+        public string ExcludePatterns { get; set; } = "";
+
+        [Category("Storage Settings")]
+        [DisplayName("Max Days")]
+        [Description("Delete snapshots older than this many days when saving. 0 keeps everything. Labels, pinned snapshots and the newest snapshot of each file are always kept.")]
+        public int MaxDays { get; set; }
+
+        [Category("Storage Settings")]
+        [DisplayName("Max Size (MB)")]
+        [Description("Delete the oldest snapshots of a project once its history grows beyond this size. 0 means no limit.")]
+        public int MaxSizeMB { get; set; }
     }
 }
