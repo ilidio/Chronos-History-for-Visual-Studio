@@ -20,17 +20,17 @@ jobs:
     - uses: actions/setup-node@v5
       with:
         node-version: '22'
-    # Visual Studio does not let WebView2's environment variable through, so this test
-    # build (never released) opens the DevTools port from the code.
-    - name: Open a DevTools port in the panel
+    # Visual Studio does not let a DevTools port be opened on its WebView2 panels, so this
+    # test build (never released) gets a small bridge that the test can talk to.
+    - name: Add the test bridge to the panel
       shell: pwsh
       run: |
         $file = 'HistoryToolWindowControl.xaml.cs'
-        $old = 'var env = await Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync'
-        $new = 'System.Environment.SetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--remote-debugging-port=9333"); ' + $old
+        $old = 'webView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;'
         $code = Get-Content $file -Raw
         if (-not $code.Contains($old)) { throw "Nothing to patch in $file" }
-        Set-Content $file $code.Replace($old, $new) -Encoding utf8
+        $code = $code.Replace($old, "$old SmokeBridge.Start(webView.CoreWebView2);")
+        Set-Content $file ($code + (Get-Content tests/vs-smoke/Bridge.cs -Raw)) -Encoding utf8
     - name: Build VSIX
       run: |
         nuget restore Chronos-History-VS.sln

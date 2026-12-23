@@ -1,52 +1,43 @@
-// Talks to the WebView2 panel through the DevTools protocol.
+// Talks to the WebView2 panel through the bridge that the test build adds (Bridge.cs).
 //   node cdp.mjs eval <file.js>    evaluate and print the result as JSON
 //   node cdp.mjs prompt <answer>   wait for a script dialog and accept it
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const [mode, arg] = process.argv.slice(2);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const dir = join(process.env.TEMP, 'chronos-smoke');
+let n = 0;
 
-async function findPage() {
-  let seen = '';
-  for (let i = 0; i < 40; i++) {
-    try {
-      // Not 9222: that one can be taken by the WebView2 panels of Visual Studio itself.
-      const port = 9333;
-      const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
-      const page = targets.find(t => t.url.includes('history.html'));
-      if (page) return page;
-      seen = `port ${port}, pages: ${targets.map(t => t.url).join(' ')}`;
-    } catch (e) { seen = e.message; }
-    await sleep(500);
+async function send(method, params) {
+  const base = join(dir, `${process.pid}-${++n}`);
+  for (let i = 0; i < 60 && !existsSync(dir); i++) await sleep(500);
+  if (!existsSync(dir)) throw new Error('The Chronos panel never started its WebView2');
+  writeFileSync(`${base}.tmp`, `${method}\n${JSON.stringify(params)}`);
+  renameSync(`${base}.tmp`, `${base}.req`);
+  for (let i = 0; i < 150; i++) {
+    if (existsSync(`${base}.res`)) {
+      const text = readFileSync(`${base}.res`, 'utf8');
+      rmSync(`${base}.res`);
+      if (text.startsWith('ERROR ')) throw new Error(text);
+      return JSON.parse(text);
+    }
+    await sleep(200);
   }
-  throw new Error(`The Chronos WebView2 page was not found (${seen})`);
+  rmSync(`${base}.req`, { force: true });
+  throw new Error('The panel did not answer');
 }
-
-const ws = new WebSocket((await findPage()).webSocketDebuggerUrl);
-await new Promise((ok, fail) => { ws.onopen = ok; ws.onerror = fail; });
-let id = 0;
-const pending = new Map();
-let onEvent = () => { };
-ws.onmessage = e => {
-  const m = JSON.parse(e.data);
-  if (m.id) pending.get(m.id)?.(m);
-  else onEvent(m);
-};
-const send = (method, params = {}) => new Promise(ok => { pending.set(++id, ok); ws.send(JSON.stringify({ id, method, params })); });
-setTimeout(() => { console.error('timeout'); process.exit(1); }, 60000);
 
 if (mode === 'prompt') {
-  onEvent = async m => {
-    if (m.method !== 'Page.javascriptDialogOpening') return;
-    await send('Page.handleJavaScriptDialog', { accept: true, promptText: arg });
-    console.log(m.params.message);
-    process.exit(0);
-  };
-  await send('Page.enable');
-  console.error('listening');
-} else {
-  const r = await send('Runtime.evaluate', { expression: readFileSync(arg, 'utf8'), returnByValue: true, awaitPromise: true });
-  if (r.result.exceptionDetails) { console.error(JSON.stringify(r.result.exceptionDetails)); process.exit(1); }
-  console.log(JSON.stringify(r.result.result.value ?? null));
-  process.exit(0);
+  for (let i = 0; i < 60; i++) {
+    try {
+      await send('Page.handleJavaScriptDialog', { accept: true, promptText: arg });
+      process.exit(0);
+    } catch { await sleep(500); }
+  }
+  throw new Error('No script dialog appeared');
 }
+
+const r = await send('Runtime.evaluate', { expression: readFileSync(arg, 'utf8').replace(/^\uFEFF/, ''), returnByValue: true, awaitPromise: true });
+if (r.exceptionDetails) { console.error(JSON.stringify(r.exceptionDetails)); process.exit(1); }
+console.log(JSON.stringify(r.result.value ?? null));
