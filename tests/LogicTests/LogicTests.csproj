@@ -9,9 +9,11 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="AiTests.cs" />
+    <Compile Include="..\..\AiContext.cs" />
+    <Compile Include="..\..\ExclusionPolicy.cs" />
     <Compile Include="..\..\HistoryStorage.cs" />
     <Compile Include="..\..\HistoryStorage.Stores.cs" />
-    <Compile Include="..\..\ExclusionPolicy.cs" />
     <Compile Include="..\..\ProjectRootResolver.cs" />
     <Compile Include="..\..\HistoryFilter.cs" />
     <Compile Include="..\..\GitOutput.cs" />

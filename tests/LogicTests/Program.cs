@@ -206,6 +206,7 @@ static class Program
         Check("git selection history", selection.Count == 1 && selection[0].id == log[0].id);
 
         await StorageRules(home);
+        await AiTests.RunAsync(home, Git, Check);
 
         Console.WriteLine(failed == 0 ? "All checks passed." : failed + " check(s) failed.");
         return failed;
