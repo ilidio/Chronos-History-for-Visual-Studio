@@ -20,6 +20,17 @@ jobs:
     - uses: actions/setup-node@v5
       with:
         node-version: '22'
+    # Visual Studio does not let WebView2's environment variable through, so this test
+    # build (never released) opens the DevTools port from the code.
+    - name: Open a DevTools port in the panel
+      shell: pwsh
+      run: |
+        $file = 'HistoryToolWindowControl.xaml.cs'
+        $old = 'CreateAsync(null, userDataFolder)'
+        $new = 'CreateAsync(null, userDataFolder, new Microsoft.Web.WebView2.Core.CoreWebView2EnvironmentOptions("--remote-debugging-port=0"))'
+        $code = Get-Content $file -Raw
+        if (-not $code.Contains($old)) { throw "Nothing to patch in $file" }
+        Set-Content $file $code.Replace($old, $new) -Encoding utf8
     - name: Build VSIX
       run: |
         nuget restore Chronos-History-VS.sln
