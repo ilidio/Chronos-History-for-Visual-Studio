@@ -118,6 +118,70 @@ static class Program
         var selection = await new HistoryFilter(fresh).FilterGitHistoryForSelectionAsync("x", new SelectionRange(0, 0), repo, "a\u00e7\u00e3o.txt");
         Check("git selection history", selection.Count == 1 && selection[0].id == log[0].id);
 
+        // pinning, deleted files and project restore
+        string app = Path.Combine(home, "app");
+        Directory.CreateDirectory(Path.Combine(app, "dir"));
+        var features = Make(global, _ => Task.FromResult(app));
+        string one = Path.Combine(app, "one.txt"), two = Path.Combine(app, "dir", "two.txt"), late = Path.Combine(app, "late.txt");
+        Func<string, string, Task<Snapshot>> save = async (path, content) =>
+        {
+            File.WriteAllText(path, content);
+            var snapshot = await features.SaveSnapshotAsync(path, content, "save");
+            await Task.Delay(5);
+            return snapshot;
+        };
+        await save(one, "one v1");
+        var point = await save(two, "two v1");
+        await save(one, "one v2");
+        await save(late, "late");
+        File.Delete(two);
+
+        Check("pin is stored", await features.SetPinnedAsync(point.id, true)
+            && (await Make(global, _ => Task.FromResult(app)).GetProjectHistoryAsync(one)).Single(s => s.id == point.id).pinned);
+        Check("unpin is stored", await features.SetPinnedAsync(point.id, false)
+            && !(await features.GetProjectHistoryAsync(one)).Single(s => s.id == point.id).pinned);
+        Check("pinning an unknown id fails", !await features.SetPinnedAsync("nope", true));
+
+        var deleted = await features.GetDeletedFilesAsync(one);
+        Check("deleted files lists only the missing one", deleted.Count == 1 && deleted[0].id == point.id);
+        Check("no active file, no deleted files", (await features.GetDeletedFilesAsync(null)).Count == 0);
+
+        var plan = await features.BuildRestorePlanAsync(point.id, one);
+        Check("plan has each file as it was", plan.Items.Count == 2 && plan.NotYetTracked == 1
+            && plan.Items.Single(i => i.Path == one).Content == "one v1" && plan.Items.Single(i => i.Path == two).Content == "two v1");
+        Check("plan refuses another project's snapshot", await features.BuildRestorePlanAsync(history[0].id, one) == null);
+
+        foreach (var item in plan.Items) HistoryStorage.WriteProjectFile(item.Path, item.Content, null);
+        Check("writing the plan restores and recreates", File.ReadAllText(one) == "one v1" && File.ReadAllText(two) == "two v1" && File.ReadAllText(late) == "late");
+
+        Check("paths outside the project are rejected",
+            HistoryStorage.PathInsideProject(app, "../proj/x") == null
+            && HistoryStorage.PathInsideProject(app, Path.Combine(home, "app2", "x")) == null
+            && HistoryStorage.PathInsideProject(app, "a/../../x") == null
+            && HistoryStorage.PathInsideProject(app, ".git/config") == null
+            && HistoryStorage.PathInsideProject(app, ".history/index.json") == null
+            && HistoryStorage.PathInsideProject(app, "") == null
+            && HistoryStorage.PathInsideProject(app, "dir/two.txt") == two);
+        try
+        {
+            Directory.CreateSymbolicLink(Path.Combine(app, "link"), proj);
+            Check("paths behind a link are rejected", HistoryStorage.PathInsideProject(app, "link/a.txt") == null);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException || ex is IOException)
+        {
+            Console.WriteLine("SKIP paths behind a link are rejected (cannot create links here)");
+        }
+
+        string bom = Path.Combine(app, "bom.txt");
+        File.WriteAllText(bom, "\u00e7", new System.Text.UTF8Encoding(true));
+        string text = HistoryStorage.ReadTextStrict(bom, out var encoding);
+        HistoryStorage.WriteProjectFile(bom, text + "!", encoding);
+        Check("rewrite keeps the BOM", File.ReadAllBytes(bom)[0] == 0xEF && File.ReadAllText(bom) == "\u00e7!");
+        File.WriteAllBytes(bom, new byte[] { 0x61, 0xE7, 0x61 });
+        bool refused = false;
+        try { HistoryStorage.ReadTextStrict(bom, out encoding); } catch (System.Text.DecoderFallbackException) { refused = true; }
+        Check("non UTF-8 file is refused", refused);
+
         Console.WriteLine(failed == 0 ? "All checks passed." : failed + " check(s) failed.");
         return failed;
     }

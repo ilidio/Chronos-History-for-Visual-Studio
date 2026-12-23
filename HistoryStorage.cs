@@ -10,7 +10,7 @@ using System.Threading.Tasks;
 
 namespace ChronosHistoryVS
 {
-    public class HistoryStorage
+    public partial class HistoryStorage
     {
         // Shared cross-tool root: %LOCALAPPDATA%\.chronos-history (Windows) — the same
         // location used by the Chronos VS Code extension and the Chronos Diff App.

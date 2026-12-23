@@ -61,6 +61,7 @@ namespace ChronosHistoryVS
                 case "projectHistory": await SendProjectHistoryAsync(path); break;
                 case "recentChanges": await SendRecentChangesAsync(); break;
                 case "historyGraph": await SendHistoryGraphAsync(); break;
+                case "deletedFiles": await SendDeletedFilesAsync(path); break;
             }
         }
 
@@ -381,6 +382,8 @@ namespace ChronosHistoryVS
                         case "preview": await PreviewDiffAsync(request.snapshotId, request.filePath); break;
                         case "restore": await RestoreSnapshotAsync(request.snapshotId, request.filePath); break;
                         case "openDiff": await OpenDiffAsync(request.snapshotId, request.filePath); break;
+                        case "setPin": await SetPinAsync(request.snapshotId, request.pinned); break;
+                        case "restoreProject": await RestoreProjectAsync(request.snapshotId); break;
                         case "createLabel": await CreateLabelAsync(request.filePath, request.label); break;
                         case "compareWithBranch": await CompareWithBranchAsync(request.filePath); break;
                         case "compareWithRef": await OpenDiffWithRefAsync(request.filePath, request.refName, request.label); break;
@@ -681,6 +684,6 @@ namespace ChronosHistoryVS
             } catch { return null; }
         }
 
-        private class WebMessageRequest { public string command { get; set; } public string filePath { get; set; } public string snapshotId { get; set; } public string label { get; set; } public string refName { get; set; } }
+        private class WebMessageRequest { public string command { get; set; } public string filePath { get; set; } public string snapshotId { get; set; } public string label { get; set; } public string refName { get; set; } public bool pinned { get; set; } }
     }
 }

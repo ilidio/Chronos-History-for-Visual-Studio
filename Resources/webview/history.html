@@ -137,6 +137,8 @@
             <button onclick="refresh()">Refresh</button>
             <button onclick="openDiff()">Open Diff</button>
             <button onclick="restore()">Restore</button>
+            <button id="btnPin" onclick="togglePin()">Pin</button>
+            <button onclick="restoreProject()">Restore Project</button>
             <button id="btnCompareBranch" onclick="compareWithBranch()" style="display:none">Compare with Branch</button>
         </div>
         <div class="sidebar">
@@ -213,6 +215,7 @@
         
         let selectedId = null;
         let selectedPath = null;
+        let selectedPinned = false;
         let network = null;
 
         function sendMessage(command, params = {}) {
@@ -226,6 +229,10 @@
             if (message.command === 'historyData') {
                 if (message.title) viewTitle.innerText = message.title;
                 renderHistory(message);
+            } else if (message.command === 'notice') {
+                selectedId = null;
+                if (message.title) viewTitle.innerText = message.title;
+                renderNotice(message.title, message.text);
             } else if (message.command === 'askLabel') {
                 const label = window.prompt("Enter label name for this snapshot:", "Checkpoint");
                 if (label) {
@@ -291,6 +298,10 @@
             document.getElementById('btnCompareBranch').style.display = isFileView ? 'inline-block' : 'none';
             
             historyList.innerHTML = '';
+
+            // A selection that is no longer listed must not stay the target of the buttons.
+            const current = (snapshots || []).find(s => s.id === selectedId);
+            if (current) selectPinned(current.pinned); else { selectedId = null; selectPinned(false); }
             
             const isGlobal = msg.queryPath === "Global" || msg.queryPath === "None" || !msg.queryPath;
             
@@ -361,6 +372,7 @@
                     tr.classList.add('selected');
                     selectedId = s.id;
                     selectedPath = s.filePath;
+                    selectPinned(s.pinned);
                     sendMessage('preview', { snapshotId: s.id, filePath: s.filePath });
                 };
 
@@ -382,7 +394,7 @@
                 addCell(date);
                 addCell(s.eventType);
                 if (isGlobal) addCell(fileName, s.filePath);
-                addCell(s.label || s.description || '');
+                addCell((s.pinned ? '\u{1F4CC} ' : '') + (s.label || s.description || ''));
                 historyList.appendChild(tr);
             });
         }
@@ -501,6 +513,19 @@
         function renderHeatmap(msg) {
             document.getElementById('btnCompareBranch').style.display = 'none';
             renderNotice(msg.title, msg.enabled ? 'Lines are colored by the date of their last change, according to git blame.' : '');
+        }
+
+        function selectPinned(pinned) {
+            selectedPinned = !!pinned;
+            document.getElementById('btnPin').textContent = selectedPinned ? 'Unpin' : 'Pin';
+        }
+
+        function togglePin() {
+            if (selectedId) sendMessage('setPin', { snapshotId: selectedId, pinned: !selectedPinned });
+        }
+
+        function restoreProject() {
+            if (selectedId) sendMessage('restoreProject', { snapshotId: selectedId });
         }
 
         function refresh() {
