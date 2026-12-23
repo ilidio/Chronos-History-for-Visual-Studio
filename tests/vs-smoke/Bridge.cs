@@ -23,6 +23,8 @@ namespace ChronosHistoryVS
                         System.IO.File.Delete(request);
                         answer = await web.CallDevToolsProtocolMethodAsync(parts[0], parts[1]);
                     }
+                    // Still held by someone else (antivirus): try again on the next tick.
+                    catch (System.IO.IOException) { continue; }
                     catch (System.Exception ex) { answer = "ERROR " + ex.Message; }
                     string target = System.IO.Path.ChangeExtension(request, ".res");
                     System.IO.File.WriteAllText(target + ".tmp", answer);
