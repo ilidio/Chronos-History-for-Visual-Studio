@@ -202,6 +202,10 @@ Start-Process "$ide\devenv.exe" -ArgumentList '/rootsuffix', 'Exp', '/updateconf
 
 Remove-Item "$env:LOCALAPPDATA\.chronos-history" -Recurse -Force -ErrorAction SilentlyContinue
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=0'
+# The registry form of the same setting, in case the variable does not reach the loader.
+$policy = 'HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+New-Item $policy -Force | Out-Null
+Set-ItemProperty $policy -Name 'devenv.exe' -Value '--remote-debugging-port=0'
 $script:vs = Start-Process "$ide\devenv.exe" -ArgumentList '/rootsuffix', 'Exp', '/nosplash', '/log', "`"$Out\ActivityLog.xml`"", "`"$proj\Smoke.csproj`"" -PassThru
 
 for ($i = 0; $i -lt 180 -and -not $script:dte; $i++) { Start-Sleep 2; $script:dte = [Win]::Dte($script:vs.Id) }
@@ -227,6 +231,18 @@ try {
         Com { $script:dte.ActiveDocument.Save() } | Out-Null
         Start-Sleep 3
         Assert (@(Snapshots).Count -eq $before) "count went from $before to $(@(Snapshots).Count)"
+    }
+
+    Step 'panel can be inspected' {
+        Open $calc
+        Command 0x100
+        Start-Sleep 10
+        Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" |
+            Where-Object { $_.CommandLine -match 'ChronosHistoryVS' -and $_.CommandLine -notmatch '--type=' } |
+            ForEach-Object { Log "  browser: $($_.CommandLine)" }
+        Get-ChildItem "$env:TEMP\ChronosHistoryVS_WebView2" -Recurse -Filter DevToolsActivePort -ErrorAction SilentlyContinue |
+            ForEach-Object { Log "  port file: $($_.FullName)" }
+        (Panel).title
     }
 
     Step 'local history view' {

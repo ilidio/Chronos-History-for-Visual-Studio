@@ -8,7 +8,8 @@ const [mode, arg] = process.argv.slice(2);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function findPage() {
-  for (let i = 0; i < 60; i++) {
+  let seen = '';
+  for (let i = 0; i < 40; i++) {
     try {
       // Port 0 makes this browser process choose a free port and write it to its own data
       // folder. A fixed one would be taken by the WebView2 panels of Visual Studio itself.
@@ -17,10 +18,11 @@ async function findPage() {
       const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
       const page = targets.find(t => t.url.includes('history.html'));
       if (page) return page;
-    } catch { }
+      seen = `port ${port}, pages: ${targets.map(t => t.url).join(' ')}`;
+    } catch (e) { seen = e.message; }
     await sleep(500);
   }
-  throw new Error('The Chronos WebView2 page was not found');
+  throw new Error(`The Chronos WebView2 page was not found (${seen})`);
 }
 
 const ws = new WebSocket((await findPage()).webSocketDebuggerUrl);
