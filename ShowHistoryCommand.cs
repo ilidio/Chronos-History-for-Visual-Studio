@@ -31,6 +31,7 @@ namespace ChronosHistoryVS
             AddCommand(commandService, 0x0110, this.ExecuteExportHistory);
             AddCommand(commandService, 0x0111, this.ExecuteImportHistory);
             AddCommand(commandService, 0x0112, this.ExecuteCompareWithBranch);
+            AddCommand(commandService, 0x0113, this.ExecuteShowDeletedFiles);
         }
 
         private void AddCommand(OleMenuCommandService commandService, int commandId, EventHandler handler)
@@ -62,6 +63,7 @@ namespace ChronosHistoryVS
         private void ExecuteExportHistory(object sender, EventArgs e) => OpenToolWindow("export");
         private void ExecuteImportHistory(object sender, EventArgs e) => OpenToolWindow("import");
         private void ExecuteCompareWithBranch(object sender, EventArgs e) => OpenToolWindow("compareWithBranch");
+        private void ExecuteShowDeletedFiles(object sender, EventArgs e) => OpenToolWindow("deletedFiles");
 
         private void OpenToolWindow(string viewMode)
         {

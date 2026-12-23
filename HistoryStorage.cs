@@ -10,7 +10,7 @@ using System.Threading.Tasks;
 
 namespace ChronosHistoryVS
 {
-    public class HistoryStorage
+    public partial class HistoryStorage
     {
         // Shared cross-tool root: %LOCALAPPDATA%\.chronos-history (Windows) — the same
         // location used by the Chronos VS Code extension and the Chronos Diff App.
@@ -362,6 +362,7 @@ namespace ChronosHistoryVS
             await InitAsync();
 
             var ctx = await GetContextAsync(filePath);
+            if (ExclusionPolicy.IsSecretFile(filePath) || ExclusionPolicy.IsExcluded(ctx.relativePath, Settings?.ExcludePatterns)) return null;
             try
             {
                 return await LockedAsync(() => AddSnapshotAsync(ctx, content, eventType, label, description));
@@ -415,8 +416,11 @@ namespace ChronosHistoryVS
             };
 
             index.snapshots.Add(snapshot);
+            // Only a project's own store is pruned.
+            var pruned = ctx.projectRoot == null ? new List<Snapshot>() : Prune(index, root);
             await RegisterWorkspaceAsync(index, ctx.projectRoot);
             await SaveIndexAsync(index, indexUri);
+            DeleteBlobs(root, pruned, index);
 
             return snapshot;
         }

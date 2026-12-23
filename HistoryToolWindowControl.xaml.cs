@@ -61,6 +61,7 @@ namespace ChronosHistoryVS
                 case "projectHistory": await SendProjectHistoryAsync(path); break;
                 case "recentChanges": await SendRecentChangesAsync(); break;
                 case "historyGraph": await SendHistoryGraphAsync(); break;
+                case "deletedFiles": await SendDeletedFilesAsync(path); break;
             }
         }
 
@@ -103,62 +104,6 @@ namespace ChronosHistoryVS
 
             var response = new { command = "heatmapData", enabled, title = "Code Heatmap: " + (enabled ? "on" : "off") };
             await webView.CoreWebView2.ExecuteScriptAsync($"onMessage({JsonSerializer.Serialize(response)})");
-        }
-
-        private const string DefaultModel = "gemini-3.8-flash";
-
-        // Settings saved by older versions may still name a model that has been shut down.
-        private static string ResolveModel(string model)
-        {
-            model = (model ?? "").Trim();
-            if (model.StartsWith("models/")) model = model.Substring(7);
-            return model.Length == 0 || model.StartsWith("gemini-1.") || model.StartsWith("gemini-2.0") ? DefaultModel : model;
-        }
-
-        private async Task GenerateCommitMessageAsync(string activePath)
-        {
-            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-            var options = storage.Settings;
-
-            if (string.IsNullOrEmpty(options?.ApiKey))
-            {
-                System.Windows.MessageBox.Show("Please configure your Gemini API Key in Tools -> Options -> Chronos History -> AI Settings.", "AI Not Configured");
-                return;
-            }
-            if (string.IsNullOrEmpty(activePath))
-            {
-                System.Windows.MessageBox.Show("Open a file of the project you want a commit message for.", "Chronos History");
-                return;
-            }
-
-            // Only the current project: names of files from other projects must not be sent.
-            var history = await storage.GetProjectHistoryAsync(activePath);
-            var recent = history.Take(20).ToList();
-            StringBuilder sb = new StringBuilder();
-            sb.AppendLine($"User language: {options.Language}");
-            foreach(var s in recent) sb.AppendLine($"- File: {Path.GetFileName(s.filePath)}, Event: {s.eventType}, Label: {s.label ?? "N/A"}, Time: {DateTimeOffset.FromUnixTimeMilliseconds(s.timestamp)}");
-
-            string prompt = $@"You are an expert developer. Based on the summary of changes, generate a professional Git commit message in {options.Language} using Conventional Commits format. Changes:\n{sb.ToString()}\nCommit Message:";
-            string result = "Failed to generate message.";
-            try {
-                using (var client = new HttpClient()) {
-                    var requestBody = new { contents = new[] { new { parts = new[] { new { text = prompt } } } } };
-                    string url = $"https://generativelanguage.googleapis.com/v1beta/models/{ResolveModel(options.Model)}:generateContent";
-                    // In a header rather than the URL, where it could end up in logs.
-                    client.DefaultRequestHeaders.Add("x-goog-api-key", options.ApiKey);
-                    var content = new StringContent(JsonSerializer.Serialize(requestBody), Encoding.UTF8, "application/json");
-                    var response = await client.PostAsync(url, content);
-                    if (response.IsSuccessStatusCode) {
-                        var responseJson = await response.Content.ReadAsStringAsync();
-                        using (var doc = JsonDocument.Parse(responseJson)) {
-                            result = doc.RootElement.GetProperty("candidates")[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
-                        }
-                    } else result = $"Error: {response.StatusCode} - {await response.Content.ReadAsStringAsync()}";
-                }
-            } catch (Exception ex) { result = $"AI Error: {ex.Message}"; }
-
-            var webResponse = new { command = "commitMessage", message = result, title = "AI Commit Message (Generated)" };
-            await webView.CoreWebView2.ExecuteScriptAsync($"onMessage({JsonSerializer.Serialize(webResponse)})");
         }
 
         private async Task ExportHistoryAsync()
@@ -378,9 +323,12 @@ namespace ChronosHistoryVS
                             await RefreshCurrentViewAsync();
                             await RunPendingActionAsync();
                             break;
+                        case "explain": await ExplainChangeAsync(request.snapshotId, request.filePath); break;
                         case "preview": await PreviewDiffAsync(request.snapshotId, request.filePath); break;
                         case "restore": await RestoreSnapshotAsync(request.snapshotId, request.filePath); break;
                         case "openDiff": await OpenDiffAsync(request.snapshotId, request.filePath); break;
+                        case "setPin": await SetPinAsync(request.snapshotId, request.pinned); break;
+                        case "restoreProject": await RestoreProjectAsync(request.snapshotId); break;
                         case "createLabel": await CreateLabelAsync(request.filePath, request.label); break;
                         case "compareWithBranch": await CompareWithBranchAsync(request.filePath); break;
                         case "compareWithRef": await OpenDiffWithRefAsync(request.filePath, request.refName, request.label); break;
@@ -681,6 +629,6 @@ namespace ChronosHistoryVS
             } catch { return null; }
         }
 
-        private class WebMessageRequest { public string command { get; set; } public string filePath { get; set; } public string snapshotId { get; set; } public string label { get; set; } public string refName { get; set; } }
+        private class WebMessageRequest { public string command { get; set; } public string filePath { get; set; } public string snapshotId { get; set; } public string label { get; set; } public string refName { get; set; } public bool pinned { get; set; } }
     }
 }

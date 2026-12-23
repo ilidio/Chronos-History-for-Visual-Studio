@@ -9,6 +9,7 @@ Chronos History is a professional-grade time-travel extension for Visual Studio 
 - **History for Selection:** Precision tracking. Highlight a block of code to see its specific evolution over time, even as lines shift.
 - **Project History:** A global "Activity Feed" showing all modifications across every file in your project.
 - **Recent Changes:** Quick access to your last 50 modifications for rapid context switching.
+- **Pin, Deleted Files & Restore Project:** pin important snapshots, bring back deleted files, or return the whole project to a point in time (with confirmation and a backup label).
 - **Preview, Diff & Restore:** From any snapshot, preview the change, open a side-by-side diff, or instantly restore the file to that point in time.
 
 ### 🌿 Advanced Git Integration
@@ -22,7 +23,7 @@ Chronos History is a professional-grade time-travel extension for Visual Studio 
 - **Code Heatmap:** Direct editor decorations. Colors lines by "age" (Red < 24h, Orange < 1w, Yellow < 1m) based on Git blame.
 
 ### 🤖 AI & Utilities
-- **AI Commit Messages:** Generates professional, Conventional Commit drafts based on your recent local history using **Google Gemini AI**.
+- **AI Commit Messages & Explain:** Conventional Commit drafts from your actual git diff, and explanations of a change, using **Google Gemini AI**. You confirm before anything is sent, and secret files are left out.
 - **Put Label:** Create manual "named checkpoints" for important milestones.
 - **Export/Import:** Backup or restore your entire local history as a portable ZIP file.
 
@@ -61,6 +62,10 @@ Configure the extension in **Tools -> Options -> Chronos History**.
 
 **Storage Settings:**
 - **Save In Project Folder:** When enabled, history is stored in a `.history` folder in the project root instead of the global extension storage (`%LOCALAPPDATA%\.chronos-history`).
+
+**History rules:**
+- **Exclude Patterns:** extra files or folders never to record. Secret files (`.env`, keys, certificates), `bin`, `obj`, `.git`, `.vs` and `node_modules` are always excluded.
+- **Max Days / Max Size (MB):** optional retention, off by default. Labels, pinned snapshots and the latest version of each file are kept.
 
 ## 📦 Installation & Requirements
 - **Visual Studio:** 2022 (Community, Pro, or Enterprise).

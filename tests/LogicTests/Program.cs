@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 using ChronosHistoryVS;
 
 namespace System.Windows { class Stub { } }
-namespace ChronosHistoryVS { public class ChronosOptionsPage { public bool SaveInProjectFolder { get; set; } } }
+namespace ChronosHistoryVS { public class ChronosOptionsPage { public bool SaveInProjectFolder { get; set; } public string ExcludePatterns { get; set; } public int MaxDays { get; set; } public int MaxSizeMB { get; set; } } }
 
 static class Program
 {
@@ -26,6 +26,58 @@ static class Program
             if (process.ExitCode != 0) throw new Exception("git " + args + " failed");
             return output;
         }
+    }
+
+    static async Task StorageRules(string home)
+    {
+        string global = Path.Combine(home, "rules-store");
+        string repo = Path.Combine(home, "rules"), app = Path.Combine(repo, "App");
+        Directory.CreateDirectory(app);
+        var storage = Make(global, _ => Task.FromResult(app));
+
+        // exclusions
+        string[] secrets = { ".env", ".env.local", "a.pem", "A.KEY", "c.pfx", "c.p12", "k.snk", "id_rsa", "id_ed25519.pub", "secrets.json", "site.publishsettings" };
+        Check("secret names", secrets.All(n => ExclusionPolicy.IsSecretFile("x/" + n)) && ExclusionPolicy.IsSecretFile("c:\\x\\.env")
+            && !ExclusionPolicy.IsSecretFile("environment.cs") && !ExclusionPolicy.IsSecretFile("keys.cs"));
+        Check("excluded folders", new[] { "bin/a.cs", "App/obj/a.cs", "node_modules/x/i.js", ".history/x", ".vs/s.json" }.All(f => ExclusionPolicy.IsExcluded(f, null))
+            && !ExclusionPolicy.IsExcluded("src/bin.cs", null));
+        Check("user patterns", ExclusionPolicy.IsExcluded("src/a.log", "*.log") && ExclusionPolicy.IsExcluded("App/private/k.txt", "App/private")
+            && ExclusionPolicy.IsExcluded("a/b/gen/x.cs", "**/gen/**") && !ExclusionPolicy.IsExcluded("src/a.cs", "*.log; private/**"));
+        storage.Settings = new ChronosOptionsPage { ExcludePatterns = "*.log" };
+        Check("excluded files are not saved", await storage.SaveSnapshotAsync(Path.Combine(repo, ".env"), "s", "save") == null
+            && await storage.SaveSnapshotAsync(Path.Combine(repo, "a.log"), "s", "label", "l") == null
+            && await storage.SaveSnapshotAsync(Path.Combine(app, "bin", "a.cs"), "s", "save") == null);
+
+        // retention
+        string repo3 = Path.Combine(home, "rules3"), r = Path.Combine(repo3, "r.txt");
+        Directory.CreateDirectory(repo3);
+        var keep = Make(global, _ => Task.FromResult(repo3));
+        var label = await keep.SaveSnapshotAsync(r, "label", "label", "l");
+        var pinned = await keep.SaveSnapshotAsync(r, "pinned", "save");
+        var aged = await keep.SaveSnapshotAsync(r, "aged", "save");
+        var only = await keep.SaveSnapshotAsync(Path.Combine(repo3, "only.txt"), "only", "save");
+        string store = Path.GetDirectoryName(Directory.GetFiles(global, aged.storagePath, SearchOption.AllDirectories)[0]);
+        string indexPath = Path.Combine(store, "index.json");
+        var index = System.Text.Json.JsonSerializer.Deserialize<HistoryIndex>(File.ReadAllText(indexPath));
+        foreach (var s in index.snapshots) { s.timestamp -= 100L * 24 * 60 * 60 * 1000; s.pinned = s.id == pinned.id; }
+        File.WriteAllText(indexPath, System.Text.Json.JsonSerializer.Serialize(index));
+        keep.Settings = new ChronosOptionsPage();
+        await keep.SaveSnapshotAsync(r, "no limits", "save");
+        Check("no limit, nothing deleted", File.Exists(Path.Combine(store, aged.storagePath)) && (await keep.GetProjectHistoryAsync(r)).Count == 5);
+        keep.Settings = new ChronosOptionsPage { MaxDays = 30 };
+        await keep.SaveSnapshotAsync(r, "with limit", "save");
+        var left = (await keep.GetProjectHistoryAsync(r)).Select(s => s.id).ToList();
+        Check("old entries pruned with their content", !left.Contains(aged.id) && !File.Exists(Path.Combine(store, aged.storagePath)));
+        Check("labels, pinned and newest per file kept", left.Contains(label.id) && left.Contains(pinned.id) && left.Contains(only.id)
+            && File.Exists(Path.Combine(store, pinned.storagePath)));
+
+        string big = new string('x', 700 * 1024);
+        keep.Settings = new ChronosOptionsPage { MaxSizeMB = 1 };
+        var first = await keep.SaveSnapshotAsync(r, big + "1", "save");
+        await Task.Delay(5);
+        var newest = await keep.SaveSnapshotAsync(r, big + "2", "save");
+        var sized = (await keep.GetProjectHistoryAsync(r)).Select(s => s.id).ToList();
+        Check("size limit drops the oldest first", !sized.Contains(first.id) && sized.Contains(newest.id) && sized.Contains(pinned.id));
     }
 
     static async Task<int> Main()
@@ -117,6 +169,75 @@ static class Program
         Check("blame dates every line, repeated commits included", blame.Count == 3 && blame[0] == log[0].timestamp && blame[1] == log[0].timestamp);
         var selection = await new HistoryFilter(fresh).FilterGitHistoryForSelectionAsync("x", new SelectionRange(0, 0), repo, "a\u00e7\u00e3o.txt");
         Check("git selection history", selection.Count == 1 && selection[0].id == log[0].id);
+
+        await StorageRules(home);
+        await AiTests.RunAsync(home, Git, Check);
+        // pinning, deleted files and project restore
+        string app = Path.Combine(home, "app");
+        Directory.CreateDirectory(Path.Combine(app, "dir"));
+        var features = Make(global, _ => Task.FromResult(app));
+        string one = Path.Combine(app, "one.txt"), two = Path.Combine(app, "dir", "two.txt"), late = Path.Combine(app, "late.txt");
+        Func<string, string, Task<Snapshot>> save = async (path, content) =>
+        {
+            File.WriteAllText(path, content);
+            var snapshot = await features.SaveSnapshotAsync(path, content, "save");
+            await Task.Delay(5);
+            return snapshot;
+        };
+        await save(one, "one v1");
+        var point = await save(two, "two v1");
+        await save(one, "one v2");
+        await save(late, "late");
+        File.Delete(two);
+
+        Check("pin is stored", await features.SetPinnedAsync(point.id, true)
+            && (await Make(global, _ => Task.FromResult(app)).GetProjectHistoryAsync(one)).Single(s => s.id == point.id).pinned);
+        Check("unpin is stored", await features.SetPinnedAsync(point.id, false)
+            && !(await features.GetProjectHistoryAsync(one)).Single(s => s.id == point.id).pinned);
+        Check("pinning an unknown id fails", !await features.SetPinnedAsync("nope", true));
+
+        var deleted = await features.GetDeletedFilesAsync(one);
+        Check("deleted files lists only the missing one", deleted.Count == 1 && deleted[0].id == point.id);
+        Check("no active file, no deleted files", (await features.GetDeletedFilesAsync(null)).Count == 0);
+
+        var plan = await features.BuildRestorePlanAsync(point.id, one);
+        Check("plan has each file as it was", plan.Items.Count == 2 && plan.NotYetTracked == 1
+            && plan.Items.Single(i => i.Path == one).Content == "one v1" && plan.Items.Single(i => i.Path == two).Content == "two v1");
+        features.Settings = new ChronosOptionsPage { ExcludePatterns = "one.txt" };
+        Check("files excluded later are left out of a restore", (await features.BuildRestorePlanAsync(point.id, two)).Items.All(i => i.Path != one));
+        features.Settings = null;
+        Check("plan refuses another project's snapshot", await features.BuildRestorePlanAsync(history[0].id, one) == null);
+
+        foreach (var item in plan.Items) HistoryStorage.WriteProjectFile(item.Path, item.Content, null);
+        Check("writing the plan restores and recreates", File.ReadAllText(one) == "one v1" && File.ReadAllText(two) == "two v1" && File.ReadAllText(late) == "late");
+
+        Check("paths outside the project are rejected",
+            HistoryStorage.PathInsideProject(app, "../proj/x") == null
+            && HistoryStorage.PathInsideProject(app, Path.Combine(home, "app2", "x")) == null
+            && HistoryStorage.PathInsideProject(app, "a/../../x") == null
+            && HistoryStorage.PathInsideProject(app, ".git/config") == null
+            && HistoryStorage.PathInsideProject(app, ".history/index.json") == null
+            && HistoryStorage.PathInsideProject(app, "") == null
+            && HistoryStorage.PathInsideProject(app, "dir/two.txt") == two);
+        try
+        {
+            Directory.CreateSymbolicLink(Path.Combine(app, "link"), proj);
+            Check("paths behind a link are rejected", HistoryStorage.PathInsideProject(app, "link/a.txt") == null);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException || ex is IOException)
+        {
+            Console.WriteLine("SKIP paths behind a link are rejected (cannot create links here)");
+        }
+
+        string bom = Path.Combine(app, "bom.txt");
+        File.WriteAllText(bom, "\u00e7", new System.Text.UTF8Encoding(true));
+        string text = HistoryStorage.ReadTextStrict(bom, out var encoding);
+        HistoryStorage.WriteProjectFile(bom, text + "!", encoding);
+        Check("rewrite keeps the BOM", File.ReadAllBytes(bom)[0] == 0xEF && File.ReadAllText(bom) == "\u00e7!");
+        File.WriteAllBytes(bom, new byte[] { 0x61, 0xE7, 0x61 });
+        bool refused = false;
+        try { HistoryStorage.ReadTextStrict(bom, out encoding); } catch (System.Text.DecoderFallbackException) { refused = true; }
+        Check("non UTF-8 file is refused", refused);
 
         Console.WriteLine(failed == 0 ? "All checks passed." : failed + " check(s) failed.");
         return failed;

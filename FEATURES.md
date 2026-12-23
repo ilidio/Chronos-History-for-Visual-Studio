@@ -26,8 +26,11 @@ A Visual Studio 2022 (VSIX) extension that records local file snapshots on every
 
 ## AI & utilities
 
-- **AI Commit Messages** — Conventional Commit drafts generated from recent local history using Google Gemini (default model `gemini-3.8-flash`).
+- **AI Commit Messages** — Conventional Commit drafts generated from the git diff (confirmation first) using Google Gemini (default model `gemini-3.8-flash`).
 - **Put Label** — manual named checkpoints for milestones.
+- **Pin, Deleted Files, Restore Project** — keep snapshots, recover deleted files, return the project to a point in time.
+- **Exclusions and retention** — secret and build files are never recorded; age and size limits are opt-in.
+- **Explain** — AI explanation of a snapshot or commit, sent only after confirmation.
 - **Export / Import History** — backup or restore the full local history as a portable ZIP.
 
 ## Storage format (cross-tool compatible)
