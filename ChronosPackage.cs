@@ -32,24 +32,7 @@ namespace ChronosHistoryVS
         {
             await this.JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
             
-            // Set LibGit2Sharp native library path
-            try {
-                string extensionPath = Path.GetDirectoryName(typeof(ChronosPackage).Assembly.Location);
-                string arch = IntPtr.Size == 8 ? "x64" : "x86";
-                string nativePath = Path.Combine(extensionPath, "lib", "win32", arch);
-                
-                System.Diagnostics.Debug.WriteLine($"Chronos: Extension Path: {extensionPath}");
-                System.Diagnostics.Debug.WriteLine($"Chronos: Target Native Path: {nativePath}");
-
-                if (Directory.Exists(nativePath)) {
-                    LibGit2Sharp.GlobalSettings.NativeLibraryPath = nativePath;
-                    System.Diagnostics.Debug.WriteLine("Chronos: LibGit2Sharp Native Path set successfully.");
-                } else {
-                    System.Diagnostics.Debug.WriteLine("Chronos WARNING: Native path NOT found. Git features may fail.");
-                }
-            } catch (Exception ex) {
-                System.Diagnostics.Debug.WriteLine($"Chronos ERROR setting native path: {ex.Message}");
-            }
+            LoadGitNativeLibrary();
 
             storage = new HistoryStorage();
             await storage.InitAsync();
@@ -100,6 +83,33 @@ namespace ChronosHistoryVS
 
             // Register commands
             await ShowHistoryCommand.InitializeAsync(this);
+        }
+
+        [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr LoadLibrary(string path);
+
+        // Loads libgit2 by full path, so LibGit2Sharp finds it already in the process. Setting
+        // GlobalSettings.NativeLibraryPath is not enough: on .NET Framework it appends x86/x64,
+        // which does not match the win-<arch>/native layout that ends up in the VSIX.
+        private static void LoadGitNativeLibrary()
+        {
+            try {
+                string root = Path.Combine(Path.GetDirectoryName(typeof(ChronosPackage).Assembly.Location), "lib", "win32");
+                string arch = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
+
+                foreach (string dir in new[] { Path.Combine(root, "win-" + arch, "native"), Path.Combine(root, arch) })
+                {
+                    if (!Directory.Exists(dir)) continue;
+                    foreach (string dll in Directory.GetFiles(dir, "git2-*.dll"))
+                    {
+                        if (LoadLibrary(dll) != IntPtr.Zero) return;
+                        System.Diagnostics.Debug.WriteLine($"Chronos: could not load {dll} (error {Marshal.GetLastWin32Error()}).");
+                    }
+                }
+                System.Diagnostics.Debug.WriteLine("Chronos WARNING: libgit2 not loaded, falling back to the git CLI.");
+            } catch (Exception ex) {
+                System.Diagnostics.Debug.WriteLine($"Chronos ERROR loading libgit2: {ex.Message}");
+            }
         }
 
         #region IVsRunningDocTableEvents Members

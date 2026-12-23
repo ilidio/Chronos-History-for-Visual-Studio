@@ -238,7 +238,7 @@ namespace ChronosHistoryVS
             string relativePath = Path.Combine(prefix, fileName).Replace("\\", "/").TrimStart('/');
 
             // Step 2: Use Git's Case-Insensitive lookup with the relative path to get the exact casing in index
-            string gitRelativePath = (await RunGitCommandAsync(repoRoot, $"ls-files --full-name \":(icase){relativePath}\"")).Trim().Replace("\\", "/");
+            string gitRelativePath = (await RunGitCommandAsync(repoRoot, $"-c core.quotepath=off ls-files --full-name \":(icase){relativePath}\"")).Trim().Replace("\\", "/");
             
             if (gitRelativePath.Contains("\n")) gitRelativePath = gitRelativePath.Split('\n')[0].Trim();
 
@@ -426,7 +426,7 @@ namespace ChronosHistoryVS
         private async Task<string> RunGitCommandAsync(string workingDirectory, string arguments)
         {
             try {
-                var startInfo = new System.Diagnostics.ProcessStartInfo { FileName = "git", Arguments = arguments, WorkingDirectory = workingDirectory, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+                var startInfo = new System.Diagnostics.ProcessStartInfo { FileName = "git", Arguments = arguments, WorkingDirectory = workingDirectory, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, UseShellExecute = false, CreateNoWindow = true };
                 using (var process = System.Diagnostics.Process.Start(startInfo)) {
                     string output = await process.StandardOutput.ReadToEndAsync();
                     process.WaitForExit();

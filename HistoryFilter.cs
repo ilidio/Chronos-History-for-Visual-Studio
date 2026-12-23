@@ -147,7 +147,7 @@ namespace ChronosHistoryVS
         private async Task<string> RunGitCommandAsync(string workingDirectory, string arguments)
         {
             try {
-                var startInfo = new System.Diagnostics.ProcessStartInfo { FileName = "git", Arguments = arguments, WorkingDirectory = workingDirectory, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+                var startInfo = new System.Diagnostics.ProcessStartInfo { FileName = "git", Arguments = arguments, WorkingDirectory = workingDirectory, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, UseShellExecute = false, CreateNoWindow = true };
                 using (var process = System.Diagnostics.Process.Start(startInfo)) {
                     string output = await process.StandardOutput.ReadToEndAsync();
                     process.WaitForExit();
