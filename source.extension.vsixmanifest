@@ -23,5 +23,6 @@
   </Dependencies>
   <Assets>
     <Asset Type="Microsoft.VisualStudio.VsPackage" Path="ChronosHistoryVS.pkgdef" />
+    <Asset Type="Microsoft.VisualStudio.MefComponent" Path="ChronosHistoryVS.dll" />
   </Assets>
 </PackageManifest>

@@ -156,10 +156,10 @@ namespace ChronosHistoryVS
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             var ofd = new Microsoft.Win32.OpenFileDialog { Filter = "Chronos History (*.zip)|*.zip" };
             if (ofd.ShowDialog() == true) {
-                await storage.ImportHistoryAsync(ofd.FileName);
+                int imported = await storage.ImportHistoryAsync(ofd.FileName);
                 currentViewMode = "projectHistory";
                 await RefreshCurrentViewAsync();
-                System.Windows.MessageBox.Show("History imported successfully!", "Chronos History", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
+                System.Windows.MessageBox.Show($"Imported {imported} snapshot(s).", "Chronos History", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
             }
         }
 
@@ -238,7 +238,7 @@ namespace ChronosHistoryVS
             string relativePath = Path.Combine(prefix, fileName).Replace("\\", "/").TrimStart('/');
 
             // Step 2: Use Git's Case-Insensitive lookup with the relative path to get the exact casing in index
-            string gitRelativePath = (await RunGitCommandAsync(repoRoot, $"ls-files --full-name \":(icase){relativePath}\"")).Trim().Replace("\\", "/");
+            string gitRelativePath = (await RunGitCommandAsync(repoRoot, $"-c core.quotepath=off ls-files --full-name \":(icase){relativePath}\"")).Trim().Replace("\\", "/");
             
             if (gitRelativePath.Contains("\n")) gitRelativePath = gitRelativePath.Split('\n')[0].Trim();
 
@@ -355,7 +355,7 @@ namespace ChronosHistoryVS
                     {
                         case "getHistory": await RefreshCurrentViewAsync(); break;
                         case "preview": await PreviewDiffAsync(request.snapshotId, request.filePath); break;
-                        case "restore": await RestoreSnapshotAsync(request.snapshotId); break;
+                        case "restore": await RestoreSnapshotAsync(request.snapshotId, request.filePath); break;
                         case "openDiff": await OpenDiffAsync(request.snapshotId, request.filePath); break;
                         case "createLabel": await CreateLabelAsync(request.filePath, request.label); break;
                         case "compareWithBranch": await CompareWithBranchAsync(request.filePath); break;
@@ -426,7 +426,7 @@ namespace ChronosHistoryVS
         private async Task<string> RunGitCommandAsync(string workingDirectory, string arguments)
         {
             try {
-                var startInfo = new System.Diagnostics.ProcessStartInfo { FileName = "git", Arguments = arguments, WorkingDirectory = workingDirectory, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+                var startInfo = new System.Diagnostics.ProcessStartInfo { FileName = "git", Arguments = arguments, WorkingDirectory = workingDirectory, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, UseShellExecute = false, CreateNoWindow = true };
                 using (var process = System.Diagnostics.Process.Start(startInfo)) {
                     string output = await process.StandardOutput.ReadToEndAsync();
                     process.WaitForExit();
@@ -530,28 +530,61 @@ namespace ChronosHistoryVS
             return null;
         }
 
-        private async Task RestoreSnapshotAsync(string snapshotId)
+        private static bool IsGitId(string snapshotId) => snapshotId.Length == 40 && !snapshotId.Contains("-");
+
+        // The file a snapshot belongs to. Local snapshots store a project-relative path, so
+        // the storage resolves it; git entries carry the absolute path sent by the webview.
+        private async Task<string> ResolveTargetPathAsync(string snapshotId, string uiPath)
         {
-            string currentPath = await GetActiveFilePathAsync();
-            string content = await GetSnapshotContentByIdAsync(snapshotId, currentPath);
-            if (content != null) {
-                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-                var dte = ServiceProvider.GlobalProvider.GetService(typeof(SDTE)) as EnvDTE.DTE;
-                if (dte != null && dte.ActiveDocument != null) {
-                    var textDoc = dte.ActiveDocument.Object("TextDocument") as EnvDTE.TextDocument;
-                    if (textDoc != null) {
-                        var editPoint = textDoc.StartPoint.CreateEditPoint();
-                        editPoint.ReplaceText(textDoc.EndPoint, content, (int)EnvDTE.vsEPReplaceTextOptions.vsEPReplaceTextKeepMarkers);
-                    }
-                }
+            if (string.IsNullOrEmpty(snapshotId)) return null;
+            if (!IsGitId(snapshotId)) return await storage.ResolveSnapshotFilePathAsync(snapshotId);
+            return string.IsNullOrEmpty(uiPath) ? await GetActiveFilePathAsync() : uiPath;
+        }
+
+        private async Task RestoreSnapshotAsync(string snapshotId, string uiPath)
+        {
+            string targetPath = await ResolveTargetPathAsync(snapshotId, uiPath);
+            string content = targetPath == null ? null : await GetSnapshotContentByIdAsync(snapshotId, targetPath);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            if (content == null) {
+                System.Windows.MessageBox.Show("Could not find the file or the content of this snapshot. Nothing was restored.", "Chronos History");
+                return;
             }
+
+            bool exists = File.Exists(targetPath);
+            string question = exists
+                ? $"Replace the contents of this file with the selected version?\n\n{targetPath}"
+                : $"This file no longer exists. Create it again from the selected version?\n\n{targetPath}";
+            if (System.Windows.MessageBox.Show(question, "Chronos History", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Warning) != System.Windows.MessageBoxResult.Yes) return;
+
+            var dte = ServiceProvider.GlobalProvider.GetService(typeof(SDTE)) as EnvDTE.DTE;
+            if (dte == null) return;
+            if (!exists) {
+                Directory.CreateDirectory(Path.GetDirectoryName(targetPath));
+                File.WriteAllText(targetPath, content);
+                dte.ItemOperations.OpenFile(targetPath, EnvDTE.Constants.vsViewKindTextView);
+                return;
+            }
+
+            var window = dte.ItemOperations.OpenFile(targetPath, EnvDTE.Constants.vsViewKindTextView);
+            var textDoc = window?.Document?.Object("TextDocument") as EnvDTE.TextDocument;
+            if (textDoc == null) {
+                System.Windows.MessageBox.Show($"Could not open the file as text. Nothing was restored.\n\n{targetPath}", "Chronos History");
+                return;
+            }
+            var editPoint = textDoc.StartPoint.CreateEditPoint();
+            editPoint.ReplaceText(textDoc.EndPoint, content, (int)EnvDTE.vsEPReplaceTextOptions.vsEPReplaceTextKeepMarkers);
         }
 
         private async Task OpenDiffAsync(string snapshotId, string filePath = null, bool reuseTab = false)
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-            string currentPath = filePath ?? await GetActiveFilePathAsync();
-            if (string.IsNullOrEmpty(currentPath)) return;
+            string currentPath = await ResolveTargetPathAsync(snapshotId, filePath);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            if (string.IsNullOrEmpty(currentPath)) {
+                System.Windows.MessageBox.Show("Could not determine which file this snapshot belongs to.", "Chronos History");
+                return;
+            }
 
             // If requested, close the previous preview frame to "reuse" the same tab
             if (reuseTab && _lastDiffFrame != null) {
@@ -563,7 +596,7 @@ namespace ChronosHistoryVS
 
             string leftContent, rightContent, leftLabel, rightLabel;
             string fileName = Path.GetFileName(currentPath);
-            bool isGit = (snapshotId.Length == 40 && !snapshotId.Contains("-"));
+            bool isGit = IsGitId(snapshotId);
 
             if (isGit) {
                 // Git commit: Compare parent vs commit
@@ -588,7 +621,8 @@ namespace ChronosHistoryVS
                 
                 File.WriteAllText(tempFileLeft, leftContent ?? "");
                 IVsWindowFrame newFrame;
-                if (isGit) {
+                // A deleted file is compared as empty.
+                if (isGit || !File.Exists(currentPath)) {
                     File.WriteAllText(tempFileRight, rightContent);
                     newFrame = diffService.OpenComparisonWindow2(tempFileLeft, tempFileRight, $"{leftLabel} vs {rightLabel}", "Chronos History", leftLabel, rightLabel, null, null, 0);
                 } else {

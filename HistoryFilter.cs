@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows;
 using LibGit2Sharp;
@@ -24,35 +23,58 @@ namespace ChronosHistoryVS
             if (history == null || history.Count == 0) return new List<Snapshot>();
             var sortedHistory = history.OrderByDescending(s => s.timestamp).ToList();
             var relevantSnapshots = new List<Snapshot>();
-            var currentRange = selection;
-            try {
-                var newestSnapshot = sortedHistory[0];
-                string newestContent = await storage.GetSnapshotContentAsync(newestSnapshot);
-                string currentContent = File.Exists(filePath) ? File.ReadAllText(filePath) : "";
-                string diff = GetUnifiedDiff(newestContent, currentContent);
-                var hunks = ParseHunks(diff);
-                currentRange = MapRangeBackwards(currentRange, hunks);
-            } catch { }
-            for (int i = 0; i < sortedHistory.Count - 1; i++) {
-                var newSnapshot = sortedHistory[i];
-                var oldSnapshot = sortedHistory[i + 1];
-                try {
-                    string newContent = await storage.GetSnapshotContentAsync(newSnapshot);
-                    string oldContent = await storage.GetSnapshotContentAsync(oldSnapshot);
-                    string diff = GetUnifiedDiff(oldContent, newContent);
-                    var hunks = ParseHunks(diff);
-                    if (IsRelevant(currentRange, hunks)) {
-                        newSnapshot.relevantRange = new SelectionRange(currentRange.startLine, currentRange.endLine);
-                        relevantSnapshots.Add(newSnapshot);
-                    }
-                    currentRange = MapRangeBackwards(currentRange, hunks);
-                } catch { }
+
+            // Snapshots whose content is missing are skipped.
+            var versions = new List<(Snapshot snapshot, string content)>();
+            foreach (var s in sortedHistory)
+            {
+                try
+                {
+                    string content = await storage.GetSnapshotContentAsync(s);
+                    if (content != null) versions.Add((s, content));
+                }
+                catch (IOException) { }
             }
-            var oldest = sortedHistory.Last();
-            oldest.relevantRange = new SelectionRange(currentRange.startLine, currentRange.endLine);
-            relevantSnapshots.Add(oldest);
+            if (versions.Count == 0) return relevantSnapshots;
+
+            // The selection refers to the file as it is now; map it onto the newest snapshot.
+            string currentContent = File.Exists(filePath) ? File.ReadAllText(filePath) : versions[0].content;
+            var currentRange = MapRangeBackwards(selection, ComputeHunks(versions[0].content, currentContent));
+
+            for (int i = 0; currentRange != null && i < versions.Count; i++)
+            {
+                if (i == versions.Count - 1)
+                {
+                    relevantSnapshots.Add(WithRange(versions[i].snapshot, currentRange));
+                    break;
+                }
+
+                var hunks = ComputeHunks(versions[i + 1].content, versions[i].content);
+                if (IsRelevant(currentRange, hunks))
+                {
+                    relevantSnapshots.Add(WithRange(versions[i].snapshot, currentRange));
+                }
+                // Null once the block no longer exists in older versions.
+                currentRange = MapRangeBackwards(currentRange, hunks);
+            }
             return relevantSnapshots;
         }
+
+        // A copy, so that the range is not written back into the cached (and persisted) index.
+        private static Snapshot WithRange(Snapshot s, SelectionRange range) => new Snapshot
+        {
+            id = s.id,
+            timestamp = s.timestamp,
+            filePath = s.filePath,
+            eventType = s.eventType,
+            storagePath = s.storagePath,
+            label = s.label,
+            description = s.description,
+            linesAdded = s.linesAdded,
+            linesDeleted = s.linesDeleted,
+            pinned = s.pinned,
+            relevantRange = new SelectionRange(range.startLine, range.endLine)
+        };
 
         public async Task<List<Snapshot>> FilterGitHistoryForSelectionAsync(string filePath, SelectionRange range, string repoRoot, string relativePath)
         {
@@ -73,12 +95,12 @@ namespace ChronosHistoryVS
                             if (parent != null) {
                                 var oldBlob = parent.Tree[relativePath]?.Target as Blob;
                                 string oldContent = oldBlob?.GetContentText() ?? "";
-                                string diff = GetUnifiedDiff(oldContent, newContent, repo);
-                                var hunks = ParseHunks(diff);
+                                var hunks = ComputeHunks(oldContent, newContent);
                                 if (IsRelevant(currentRange, hunks)) {
                                     list.Add(new Snapshot { id = commit.Sha, timestamp = commit.Author.When.ToUnixTimeMilliseconds(), eventType = "git", label = commit.MessageShort, description = commit.Author.Name, filePath = filePath, relevantRange = new SelectionRange(currentRange.startLine, currentRange.endLine) });
                                 }
                                 currentRange = MapRangeBackwards(currentRange, hunks);
+                                if (currentRange == null) break;
                             } else {
                                 list.Add(new Snapshot { id = commit.Sha, timestamp = commit.Author.When.ToUnixTimeMilliseconds(), eventType = "git", label = commit.MessageShort, description = commit.Author.Name, filePath = filePath, relevantRange = new SelectionRange(currentRange.startLine, currentRange.endLine) });
                             }
@@ -125,7 +147,7 @@ namespace ChronosHistoryVS
         private async Task<string> RunGitCommandAsync(string workingDirectory, string arguments)
         {
             try {
-                var startInfo = new System.Diagnostics.ProcessStartInfo { FileName = "git", Arguments = arguments, WorkingDirectory = workingDirectory, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+                var startInfo = new System.Diagnostics.ProcessStartInfo { FileName = "git", Arguments = arguments, WorkingDirectory = workingDirectory, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, UseShellExecute = false, CreateNoWindow = true };
                 using (var process = System.Diagnostics.Process.Start(startInfo)) {
                     string output = await process.StandardOutput.ReadToEndAsync();
                     process.WaitForExit();
@@ -150,65 +172,89 @@ namespace ChronosHistoryVS
             return filePath;
         }
 
-        private string GetUnifiedDiff(string oldContent, string newContent, Repository repo = null)
-        {
-            try {
-                if (repo != null) {
-                    var oldBlob = repo.ObjectDatabase.CreateBlob(new MemoryStream(Encoding.UTF8.GetBytes(oldContent ?? "")));
-                    var newBlob = repo.ObjectDatabase.CreateBlob(new MemoryStream(Encoding.UTF8.GetBytes(newContent ?? "")));
-                    return repo.Diff.Compare(oldBlob, newBlob).Patch;
-                }
-                return "";
-            } catch { return ""; }
-        }
+        // Above this size the changed middle section is treated as a single block.
+        private const long MaxDiffCells = 4_000_000;
 
-        private List<DiffHunk> ParseHunks(string diff)
+        private static string[] SplitLines(string content) =>
+            (content ?? "").Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None);
+
+        // Changed regions between two versions (0-based, no context lines).
+        private static List<DiffHunk> ComputeHunks(string oldContent, string newContent)
         {
+            var oldLines = SplitLines(oldContent);
+            var newLines = SplitLines(newContent);
+
+            int start = 0;
+            while (start < oldLines.Length && start < newLines.Length && oldLines[start] == newLines[start]) start++;
+
+            int oldEnd = oldLines.Length, newEnd = newLines.Length;
+            while (oldEnd > start && newEnd > start && oldLines[oldEnd - 1] == newLines[newEnd - 1]) { oldEnd--; newEnd--; }
+
             var hunks = new List<DiffHunk>();
-            if (string.IsNullOrEmpty(diff)) return hunks;
-            var lines = diff.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None);
-            DiffHunk currentHunk = null;
-            int currentNew = 0;
-            foreach (var line in lines) {
-                if (line.StartsWith("@@")) {
-                    var match = Regex.Match(line, @"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@");
-                    if (match.Success) {
-                        if (currentHunk != null) hunks.Add(currentHunk);
-                        int newStart = int.Parse(match.Groups[3].Value);
-                        currentHunk = new DiffHunk { OldStart = int.Parse(match.Groups[1].Value), OldLines = match.Groups[2].Success ? int.Parse(match.Groups[2].Value) : 1, NewStart = newStart, NewLines = match.Groups[4].Success ? int.Parse(match.Groups[4].Value) : 1, TouchedLines = new HashSet<int>() };
-                        currentNew = newStart - 1;
-                    }
-                } else if (currentHunk != null) {
-                    if (line.StartsWith(" ")) currentNew++;
-                    else if (line.StartsWith("-") && !line.StartsWith("---")) currentHunk.TouchedLines.Add(currentNew);
-                    else if (line.StartsWith("+") && !line.StartsWith("+++")) { currentHunk.TouchedLines.Add(currentNew); currentNew++; }
-                }
+            int n = oldEnd - start, m = newEnd - start;
+            if (n == 0 && m == 0) return hunks;
+            if (n == 0 || m == 0 || (long)n * m > MaxDiffCells)
+            {
+                hunks.Add(new DiffHunk { OldStart = start, OldLines = n, NewStart = start, NewLines = m });
+                return hunks;
             }
-            if (currentHunk != null) hunks.Add(currentHunk);
+
+            // Longest common subsequence of the lines that differ.
+            var lcs = new int[n + 1, m + 1];
+            for (int i = n - 1; i >= 0; i--)
+                for (int j = m - 1; j >= 0; j--)
+                    lcs[i, j] = oldLines[start + i] == newLines[start + j]
+                        ? lcs[i + 1, j + 1] + 1
+                        : Math.Max(lcs[i + 1, j], lcs[i, j + 1]);
+
+            DiffHunk hunk = null;
+            int x = 0, y = 0;
+            while (x < n || y < m)
+            {
+                if (x < n && y < m && oldLines[start + x] == newLines[start + y])
+                {
+                    if (hunk != null) { hunks.Add(hunk); hunk = null; }
+                    x++; y++;
+                    continue;
+                }
+
+                if (hunk == null) hunk = new DiffHunk { OldStart = start + x, NewStart = start + y };
+                if (y >= m || (x < n && lcs[x + 1, y] >= lcs[x, y + 1])) { hunk.OldLines++; x++; }
+                else { hunk.NewLines++; y++; }
+            }
+            if (hunk != null) hunks.Add(hunk);
             return hunks;
         }
 
-        private bool IsRelevant(SelectionRange range, List<DiffHunk> hunks)
+        // Ranges and hunks are in the coordinates of the newer version. A pure deletion
+        // has no lines there, and counts when it falls inside the range.
+        private static bool IsRelevant(SelectionRange range, List<DiffHunk> hunks)
         {
-            foreach (var h in hunks) {
-                foreach (var lineIdx in h.TouchedLines) if (lineIdx >= range.startLine && lineIdx <= range.endLine) return true;
-            }
-            return false;
+            return hunks.Any(h => h.NewLines == 0
+                ? h.NewStart > range.startLine && h.NewStart <= range.endLine
+                : h.NewStart <= range.endLine && h.NewStart + h.NewLines > range.startLine);
         }
 
-        private SelectionRange MapRangeBackwards(SelectionRange range, List<DiffHunk> hunks)
+        // The same block in the older version, or null if it did not exist there.
+        private static SelectionRange MapRangeBackwards(SelectionRange range, List<DiffHunk> hunks)
         {
-            int newStart = range.startLine, newEnd = range.endLine;
-            foreach (var h in hunks) {
-                int hNewStart = h.NewStart - 1, hNewEnd = h.NewStart - 1 + h.NewLines, shift = h.NewLines - h.OldLines;
-                if (hNewEnd <= range.startLine) newStart -= shift;
-                else if (hNewStart < range.startLine && hNewEnd > range.startLine) newStart = h.OldStart - 1;
-                if (hNewEnd <= range.endLine) newEnd -= shift;
-                else if (hNewStart < range.endLine && hNewEnd > range.endLine) newEnd = (h.OldStart - 1) + (h.OldLines > 0 ? h.OldLines - 1 : 0);
-            }
-            return new SelectionRange(newStart, newEnd);
+            int start = MapLineBackwards(range.startLine, hunks, false);
+            int end = MapLineBackwards(range.endLine, hunks, true);
+            return end < start ? null : new SelectionRange(start, end);
         }
 
-        private class DiffHunk { public int OldStart { get; set; } public int OldLines { get; set; } public int NewStart { get; set; } public int NewLines { get; set; } public HashSet<int> TouchedLines { get; set; } }
+        private static int MapLineBackwards(int line, List<DiffHunk> hunks, bool isEnd)
+        {
+            int shift = 0;
+            foreach (var h in hunks)
+            {
+                if (h.NewStart + h.NewLines <= line) shift += h.OldLines - h.NewLines;
+                else if (h.NewStart <= line) return isEnd ? h.OldStart + h.OldLines - 1 : h.OldStart;
+                else break;
+            }
+            return line + shift;
+        }
+
+        private class DiffHunk { public int OldStart { get; set; } public int OldLines { get; set; } public int NewStart { get; set; } public int NewLines { get; set; } }
     }
 }
