@@ -82,7 +82,17 @@ namespace ChronosHistoryVS
                 var list = new List<Snapshot>();
                 if (string.IsNullOrEmpty(repoRoot) || string.IsNullOrEmpty(relativePath)) return list;
 
-                bool nativeFailed = false;
+                int start = Math.Max(1, range.startLine + 1);
+                int end = Math.Max(start, range.endLine + 1);
+                // git log -L follows the lines itself. -n keeps huge files responsive.
+                string output = await RunGitCommandAsync(repoRoot, $"log -L {start},{end}:\"{relativePath}\" -n 100 -s {GitOutput.LogFormat}");
+                list = GitOutput.ParseLog(output, filePath);
+                if (list.Count > 0)
+                {
+                    foreach (var s in list) s.relevantRange = range;
+                    return list;
+                }
+
                 try {
                     using (var repo = new Repository(repoRoot)) {
                         var logEntries = repo.Commits.QueryBy(relativePath, new CommitFilter { SortBy = CommitSortStrategies.Time });
@@ -105,49 +115,21 @@ namespace ChronosHistoryVS
                                 list.Add(new Snapshot { id = commit.Sha, timestamp = commit.Author.When.ToUnixTimeMilliseconds(), eventType = "git", label = commit.MessageShort, description = commit.Author.Name, filePath = filePath, relevantRange = new SelectionRange(currentRange.startLine, currentRange.endLine) });
                             }
                         }
-                        return list;
                     }
-                } catch { nativeFailed = true; }
+                } catch { list.Clear(); }
 
-                if (nativeFailed || list.Count == 0) {
-                    try {
-                        int start = Math.Max(1, range.startLine + 1);
-                        int end = Math.Max(start, range.endLine + 1);
-                        // Use a more robust log -L call. We use -n 100 to avoid excessive wait times on huge files.
-                        string output = await RunGitCommandAsync(repoRoot, $"log -L {start},{end}:\"{relativePath}\" -n 100 -s --pretty=format:\"%H|%at|%an|%s\"");
-                        
-                        if (string.IsNullOrEmpty(output)) {
-                            // If log -L failed, it might be due to line count mismatch. Try without -L as a last resort.
-                            output = await RunGitCommandAsync(repoRoot, $"log -- \":(icase){relativePath}\" -n 50 --pretty=format:\"%H|%at|%an|%s\"");
-                        }
+                if (list.Count > 0) return list;
 
-                        if (!string.IsNullOrEmpty(output)) {
-                            var lines = output.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries);
-                            foreach (var line in lines) {
-                                var parts = line.Trim('"').Split('|');
-                                if (parts.Length >= 4) {
-                                    list.Add(new Snapshot { 
-                                        id = parts[0], 
-                                        timestamp = long.Parse(parts[1]) * 1000, 
-                                        eventType = "git", 
-                                        label = parts[3], 
-                                        description = parts[2], 
-                                        filePath = filePath, 
-                                        relevantRange = range 
-                                    });
-                                }
-                            }
-                        }
-                    } catch { }
-                }
-                return list;
+                // Last resort (e.g. the selection is past the end of the committed file): the whole file.
+                output = await RunGitCommandAsync(repoRoot, $"log -n 50 {GitOutput.LogFormat} -- \":(icase){relativePath}\"");
+                return GitOutput.ParseLog(output, filePath);
             });
         }
 
         private async Task<string> RunGitCommandAsync(string workingDirectory, string arguments)
         {
             try {
-                var startInfo = new System.Diagnostics.ProcessStartInfo { FileName = "git", Arguments = arguments, WorkingDirectory = workingDirectory, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, UseShellExecute = false, CreateNoWindow = true };
+                var startInfo = new System.Diagnostics.ProcessStartInfo { FileName = "git", Arguments = arguments, WorkingDirectory = workingDirectory, RedirectStandardOutput = true, StandardOutputEncoding = System.Text.Encoding.UTF8, UseShellExecute = false, CreateNoWindow = true };
                 using (var process = System.Diagnostics.Process.Start(startInfo)) {
                     string output = await process.StandardOutput.ReadToEndAsync();
                     process.WaitForExit();

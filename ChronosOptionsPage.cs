@@ -10,11 +10,12 @@ namespace ChronosHistoryVS
     {
         private string apiKey = "";
         private string language = "English";
-        private string model = "gemini-2.0-flash";
+        private string model = "gemini-3.8-flash";
         private bool saveInProjectFolder = false;
 
         [Category("AI Settings")]
         [DisplayName("Gemini API Key")]
+        [PasswordPropertyText(true)]
         [Description("The API key for Google Gemini AI. Get one at https://aistudio.google.com/")]
         public string ApiKey
         {

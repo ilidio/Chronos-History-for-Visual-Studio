@@ -56,7 +56,7 @@ Configure the extension in **Tools -> Options -> Chronos History**.
 
 **AI Settings:**
 - **Gemini API Key:** Your secret key from [Google AI Studio](https://aistudio.google.com/).
-- **Model:** Choose your preferred model (Default: `gemini-2.0-flash`).
+- **Model:** Choose your preferred model (Default: `gemini-3.8-flash`).
 - **Language:** Set the language for generated commit messages.
 
 **Storage Settings:**

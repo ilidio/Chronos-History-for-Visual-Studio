@@ -35,15 +35,16 @@ namespace ChronosHistoryVS
         public ChronosOptionsPage Settings { get; set; }
 
         public HistoryStorage()
+            : this(
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), ".chronos-history"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ChronosHistoryVS"))
         {
-            globalStorageRoot = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                ".chronos-history"
-            );
-            legacyStorageRoot = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "ChronosHistoryVS"
-            );
+        }
+
+        internal HistoryStorage(string globalStorageRoot, string legacyStorageRoot)
+        {
+            this.globalStorageRoot = globalStorageRoot;
+            this.legacyStorageRoot = legacyStorageRoot;
         }
 
         // Mirrors the VS Code extension / Diff App hashing so project folder names line up.
@@ -232,14 +233,13 @@ namespace ChronosHistoryVS
             return s.TrimStart('/').ToLower();
         }
 
-        // Flexible matcher tolerant of absolute (legacy) vs relative (current) stored paths.
-        private bool PathMatches(string storedPath, string normalizedTarget)
+        // Stored paths are relative (current) or absolute (legacy). A relative path only means
+        // something inside the project's own store; elsewhere it could be another project's file.
+        private bool PathMatches(string storedPath, string relativeTarget, string absoluteTarget, bool ownRoot)
         {
             string s = GetNormalizedPath(storedPath);
-            if (string.IsNullOrEmpty(normalizedTarget)) return false;
-            return s == normalizedTarget
-                || s.EndsWith("/" + normalizedTarget)
-                || normalizedTarget.EndsWith("/" + s);
+            if (s.Length == 0) return false;
+            return s == absoluteTarget || (ownRoot && s == relativeTarget);
         }
 
         private string GetIndexUri(string root) => Path.Combine(root, "index.json");
@@ -437,8 +437,8 @@ namespace ChronosHistoryVS
                 foreach (var root in EnumerateRootsForFile(ctx.storageRoot))
                 {
                     var snapshots = await ReadSnapshotsAsync(root);
-                    results.AddRange(snapshots.Where(s =>
-                        PathMatches(s.filePath, normalizedRel) || PathMatches(s.filePath, normalizedAbs)));
+                    bool ownRoot = string.Equals(root, ctx.storageRoot, StringComparison.OrdinalIgnoreCase);
+                    results.AddRange(snapshots.Where(s => PathMatches(s.filePath, normalizedRel, normalizedAbs, ownRoot)));
                 }
 
                 return results
@@ -468,6 +468,31 @@ namespace ChronosHistoryVS
                 foreach (var root in EnumerateKnownRoots())
                 {
                     results.AddRange(await ReadSnapshotsAsync(root));
+                }
+
+                return results
+                    .GroupBy(s => s.id)
+                    .Select(g => g.First())
+                    .OrderByDescending(s => s.timestamp)
+                    .ToList();
+            });
+        }
+
+        // History of the project that contains filePath, including its legacy entries.
+        public async Task<List<Snapshot>> GetProjectHistoryAsync(string filePath)
+        {
+            await InitAsync();
+            var ctx = await GetContextAsync(filePath);
+            if (string.IsNullOrEmpty(ctx.projectRoot)) return await GetAllHistoryAsync();
+
+            return await LockedAsync(async () =>
+            {
+                var results = new List<Snapshot>(await ReadSnapshotsAsync(ctx.storageRoot));
+                if (Directory.Exists(legacyStorageRoot))
+                {
+                    string prefix = GetNormalizedPath(ctx.projectRoot).TrimEnd('/') + "/";
+                    results.AddRange((await ReadSnapshotsAsync(legacyStorageRoot))
+                        .Where(s => GetNormalizedPath(s.filePath).StartsWith(prefix, StringComparison.Ordinal)));
                 }
 
                 return results

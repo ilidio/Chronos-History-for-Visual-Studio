@@ -23,6 +23,7 @@ msbuild Chronos-History-VS.sln /p:Configuration=Release /p:DeployExtension=false
 msbuild Chronos-History-VS.csproj /p:Configuration=Release /t:CreateVsixContainer
 ```
 
+- Logic with no Visual Studio dependency (storage, selection filter, git output parsing) is tested on any OS with `dotnet run --project tests/LogicTests`.
 - Debugging launches an experimental VS instance: `devenv.exe /rootsuffix Exp` (already configured in the `.csproj`).
 - CI (`.github/workflows/deploy.yml`) builds on `windows-latest` and publishes the VSIX as a GitHub Release when a `v*` tag is pushed.
 

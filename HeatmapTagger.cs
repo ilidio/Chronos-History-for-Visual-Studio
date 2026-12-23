@@ -8,7 +8,6 @@ using Microsoft.VisualStudio.Text.Classification;
 using Microsoft.VisualStudio.Text.Editor;
 using Microsoft.VisualStudio.Text.Tagging;
 using Microsoft.VisualStudio.Utilities;
-using LibGit2Sharp;
 using System.IO;
 using System.Threading.Tasks;
 
@@ -31,120 +30,64 @@ namespace ChronosHistoryVS
         }
     }
 
-    internal class HeatmapTagger : ITagger<TextMarkerTag>, IDisposable
+    internal class HeatmapTagger : ITagger<TextMarkerTag>
     {
+        // Every open buffer has its own tagger; the on/off switch is shared by all of them.
+        private static readonly List<WeakReference<HeatmapTagger>> taggers = new List<WeakReference<HeatmapTagger>>();
+        public static bool Enabled { get; private set; }
+
         private readonly ITextBuffer buffer;
-        private Dictionary<int, long> lineBlame = new Dictionary<int, long>();
-        private bool enabled = false;
-        public static HeatmapTagger Instance { get; private set; }
+        // Replaced as a whole, never modified, so GetTags can read it while blame runs.
+        private volatile Dictionary<int, long> lineBlame = new Dictionary<int, long>();
 
         public HeatmapTagger(ITextBuffer buffer)
         {
             this.buffer = buffer;
-            Instance = this;
+            lock (taggers) taggers.Add(new WeakReference<HeatmapTagger>(this));
+
+            if (buffer.Properties.TryGetProperty(typeof(ITextDocument), out ITextDocument document))
+            {
+                document.FileActionOccurred += (s, e) => {
+                    if (e.FileActionType == FileActionTypes.ContentSavedToDisk) UpdateBlame();
+                };
+            }
+            UpdateBlame();
         }
 
-        public bool Enabled
+        public static bool Toggle()
         {
-            get => enabled;
-            set
+            Enabled = !Enabled;
+            var live = new List<HeatmapTagger>();
+            lock (taggers)
             {
-                if (enabled != value)
-                {
-                    enabled = value;
-                    if (enabled) UpdateBlame();
-                    TagsChanged?.Invoke(this, new SnapshotSpanEventArgs(new SnapshotSpan(buffer.CurrentSnapshot, 0, buffer.CurrentSnapshot.Length)));
-                }
+                taggers.RemoveAll(w => !w.TryGetTarget(out _));
+                foreach (var w in taggers) if (w.TryGetTarget(out var t)) live.Add(t);
             }
+            foreach (var t in live)
+            {
+                t.UpdateBlame();
+                t.RaiseTagsChanged();
+            }
+            return Enabled;
         }
 
         public event EventHandler<SnapshotSpanEventArgs> TagsChanged;
 
-        public void UpdateBlame()
+        private void RaiseTagsChanged() =>
+            TagsChanged?.Invoke(this, new SnapshotSpanEventArgs(new SnapshotSpan(buffer.CurrentSnapshot, 0, buffer.CurrentSnapshot.Length)));
+
+        private void UpdateBlame()
         {
-            if (!enabled) return;
+            if (!Enabled) return;
 
             string filePath = GetFilePath(buffer);
             if (string.IsNullOrEmpty(filePath)) return;
 
             _ = Task.Run(async () => {
-                bool nativeFailed = false;
-                try
-                {
-                    string repoPath = Repository.Discover(filePath);
-                    if (repoPath != null)
-                    {
-                        using (var repo = new Repository(repoPath))
-                        {
-                            var blame = repo.Blame(filePath);
-                            lineBlame.Clear();
-                            foreach (var hunk in blame)
-                            {
-                                for (int i = 0; i < hunk.LineCount; i++)
-                                {
-                                    lineBlame[hunk.FinalStartLineNumber + i] = hunk.FinalSignature.When.ToUnixTimeMilliseconds();
-                                }
-                            }
-                        }
-                    }
-                }
-                catch { nativeFailed = true; }
-
-                if (nativeFailed || lineBlame.Count == 0)
-                {
-                    try {
-                        string directory = Path.GetDirectoryName(filePath);
-                        string fileName = Path.GetFileName(filePath);
-                        // git blame --incremental returns one line per commit info, then lines
-                        // We use a simpler format: git blame --porcelain which starts each line with commit info
-                        string output = await RunGitCommandAsync(directory, $"blame --porcelain \"{fileName}\"");
-                        if (!string.IsNullOrEmpty(output)) {
-                            lineBlame.Clear();
-                            var lines = output.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries);
-                            
-                            // Porcelain format is complex, but the first 40 chars are the SHA, 
-                            // followed by line numbers. We look for 'author-time'
-                            var commitTimes = new Dictionary<string, long>();
-                            foreach(var line in lines) {
-                                if (line.StartsWith("author-time ")) {
-                                    string[] parts = line.Split(' ');
-                                    if (parts.Length > 1 && long.TryParse(parts[1], out long time)) {
-                                        // Next line processing will associate this time
-                                    }
-                                }
-                                // Simplified: Use 'git blame -t' for easier parsing
-                            }
-                            
-                            // Re-trying with a simpler parseable format
-                            string simpleOutput = await RunGitCommandAsync(directory, $"blame -p \"{fileName}\"");
-                            if (!string.IsNullOrEmpty(simpleOutput)) {
-                                var pLines = simpleOutput.Split('\n');
-                                for(int i=0; i<pLines.Length; i++) {
-                                    string pl = pLines[i];
-                                    if (pl.Length > 40 && pl.IndexOf(' ') == 40) {
-                                        // author-time is usually 3 lines down
-                                        for(int j=i+1; j<Math.Min(i+10, pLines.Length); j++) {
-                                            if (pLines[j].StartsWith("author-time ")) {
-                                                if (long.TryParse(pLines[j].Substring(12).Trim(), out long time)) {
-                                                    string[] parts = pl.Split(' ');
-                                                    if (parts.Length >= 3 && int.TryParse(parts[2], out int lineNum)) {
-                                                        lineBlame[lineNum - 1] = time * 1000;
-                                                    }
-                                                }
-                                                break;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } catch { }
-                }
-
-                if (lineBlame.Count > 0) {
-                    await Microsoft.VisualStudio.Shell.ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-                    TagsChanged?.Invoke(this, new SnapshotSpanEventArgs(new SnapshotSpan(buffer.CurrentSnapshot, 0, buffer.CurrentSnapshot.Length)));
-                }
+                string output = await RunGitCommandAsync(Path.GetDirectoryName(filePath), $"blame --line-porcelain -- \"{Path.GetFileName(filePath)}\"");
+                lineBlame = GitOutput.ParseLinePorcelain(output);
+                await Microsoft.VisualStudio.Shell.ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                RaiseTagsChanged();
             });
         }
 
@@ -156,7 +99,7 @@ namespace ChronosHistoryVS
                     Arguments = arguments,
                     WorkingDirectory = workingDirectory,
                     RedirectStandardOutput = true,
-                    RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8,
+                    StandardOutputEncoding = System.Text.Encoding.UTF8,
                     UseShellExecute = false,
                     CreateNoWindow = true
                 };
@@ -177,7 +120,8 @@ namespace ChronosHistoryVS
 
         public IEnumerable<ITagSpan<TextMarkerTag>> GetTags(NormalizedSnapshotSpanCollection spans)
         {
-            if (!enabled || spans.Count == 0 || lineBlame.Count == 0) yield break;
+            var blame = lineBlame;
+            if (!Enabled || spans.Count == 0 || blame.Count == 0) yield break;
 
             var snapshot = spans[0].Snapshot;
             long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -192,7 +136,7 @@ namespace ChronosHistoryVS
 
                 for (int i = startLine; i <= endLine; i++)
                 {
-                    if (lineBlame.TryGetValue(i, out long timestamp))
+                    if (blame.TryGetValue(i, out long timestamp))
                     {
                         long age = now - timestamp;
                         string type = null;
@@ -214,10 +158,6 @@ namespace ChronosHistoryVS
             }
         }
 
-        public void Dispose()
-        {
-            if (Instance == this) Instance = null;
-        }
     }
 
     [Export(typeof(EditorFormatDefinition))]
