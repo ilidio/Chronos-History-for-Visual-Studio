@@ -345,20 +345,18 @@
                 const date = new Date(s.timestamp).toLocaleString();
                 const fileName = s.filePath ? s.filePath.split(/[\\/]/).pop() : '';
                 
-                if (isGlobal) {
-                    tr.innerHTML = `
-                        <td class="jb-td">${date}</td>
-                        <td class="jb-td">${s.eventType}</td>
-                        <td class="jb-td" title="${s.filePath}">${fileName}</td>
-                        <td class="jb-td">${s.label || s.description || ''}</td>
-                    `;
-                } else {
-                    tr.innerHTML = `
-                        <td class="jb-td">${date}</td>
-                        <td class="jb-td">${s.eventType}</td>
-                        <td class="jb-td">${s.label || s.description || ''}</td>
-                    `;
-                }
+                // Commit messages, authors, labels and paths are untrusted: text only, never HTML.
+                const addCell = (text, title) => {
+                    const td = document.createElement('td');
+                    td.className = 'jb-td';
+                    td.textContent = text;
+                    if (title) td.title = title;
+                    tr.appendChild(td);
+                };
+                addCell(date);
+                addCell(s.eventType);
+                if (isGlobal) addCell(fileName, s.filePath);
+                addCell(s.label || s.description || '');
                 historyList.appendChild(tr);
             });
         }
@@ -460,7 +458,8 @@
         function renderEmptyState(text) {
             networkDiv.style.display = 'none';
             emptyState.style.display = 'flex';
-            emptyState.innerHTML = `<h3>${text}</h3>`;
+            emptyState.innerHTML = '<h3></h3>';
+            emptyState.querySelector('h3').textContent = text;
         }
 
         function renderHeatmap(msg) {
@@ -470,7 +469,7 @@
             emptyState.style.display = 'flex';
             emptyState.innerHTML = `
                 <div style="width: 90%; max-width: 600px; padding: 20px;">
-                    <h3>${msg.title}</h3>
+                    <h3></h3>
                     <p style="opacity: 0.7; font-size: 0.9em;">Heatmap visualization is being calculated...</p>
                     <div style="margin-top: 20px; background: #2d2d2d; border-radius: 4px; padding: 15px; text-align: left;">
                         <p style="font-size: 0.8em; line-height: 1.4;">
@@ -480,6 +479,7 @@
                     </div>
                 </div>
             `;
+            emptyState.querySelector('h3').textContent = msg.title;
             gitDiagnostics.style.display = 'none';
             localDiagnostics.style.display = 'none';
         }
