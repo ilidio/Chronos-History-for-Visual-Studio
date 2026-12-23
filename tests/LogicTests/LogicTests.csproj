@@ -15,6 +15,7 @@
     <Compile Include="..\..\HistoryStorage.cs" />
     <Compile Include="..\..\HistoryStorage.Stores.cs" />
     <Compile Include="..\..\ProjectRootResolver.cs" />
+    <Compile Include="..\..\HistoryStorage.Features.cs" />
     <Compile Include="..\..\HistoryFilter.cs" />
     <Compile Include="..\..\GitOutput.cs" />
     <Compile Include="..\..\Types.cs" />

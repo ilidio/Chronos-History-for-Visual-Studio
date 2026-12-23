@@ -93,6 +93,10 @@
     <Compile Include="HistoryStorage.Stores.cs">
       <DependentUpon>HistoryStorage.cs</DependentUpon>
     </Compile>
+    <Compile Include="HistoryStorage.Features.cs" />
+    <Compile Include="HistoryToolWindowControl.Features.cs">
+      <DependentUpon>HistoryToolWindowControl.xaml</DependentUpon>
+    </Compile>
     <Compile Include="HistoryToolWindowControl.xaml.cs">
       <DependentUpon>HistoryToolWindowControl.xaml</DependentUpon>
     </Compile>
