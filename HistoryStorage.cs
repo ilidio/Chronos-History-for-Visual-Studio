@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace ChronosHistoryVS
@@ -17,7 +18,11 @@ namespace ChronosHistoryVS
         // Legacy root used by older versions of this extension. Read-only fallback so
         // existing users don't lose access to history captured before the format change.
         private readonly string legacyStorageRoot;
-        private readonly Dictionary<string, (HistoryIndex index, string root)> indices = new Dictionary<string, (HistoryIndex, string)>();
+        // Cached indices, tagged with the file's timestamp and size so that writes made by
+        // other tools (VS Code, Diff App, another VS instance) are picked up.
+        private readonly Dictionary<string, CachedIndex> indices = new Dictionary<string, CachedIndex>();
+        // Serializes every operation: saves are fire-and-forget and "Save All" starts many at once.
+        private readonly SemaphoreSlim gate = new SemaphoreSlim(1, 1);
         private bool initialized = false;
 
         private static readonly JsonSerializerOptions WriteOptions = new JsonSerializerOptions
@@ -107,14 +112,56 @@ namespace ChronosHistoryVS
             return Path.GetFileName(filePath);
         }
 
+        private sealed class CachedIndex
+        {
+            public HistoryIndex index;
+            public string root;
+            public (DateTime, long) stamp;
+        }
+
+        private async Task<T> LockedAsync<T>(Func<Task<T>> action)
+        {
+            await gate.WaitAsync();
+            try { return await action(); }
+            finally { gate.Release(); }
+        }
+
+        private static (DateTime, long) GetStamp(string path)
+        {
+            var info = new FileInfo(path);
+            return info.Exists ? (info.LastWriteTimeUtc, info.Length) : (DateTime.MinValue, -1L);
+        }
+
+        // Write-then-swap, so an interrupted write never leaves a truncated file behind.
+        private static void WriteAtomic(string path, string content)
+        {
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(temp, content);
+                if (File.Exists(path)) File.Replace(temp, path, null);
+                else File.Move(temp, path);
+            }
+            finally
+            {
+                if (File.Exists(temp)) File.Delete(temp);
+            }
+        }
+
         public async Task ExportHistoryAsync(string destPath)
         {
             await InitAsync();
-            if (File.Exists(destPath)) File.Delete(destPath);
-            await Task.Run(() => ZipFile.CreateFromDirectory(globalStorageRoot, destPath));
+            await LockedAsync(async () =>
+            {
+                if (File.Exists(destPath)) File.Delete(destPath);
+                await Task.Run(() => ZipFile.CreateFromDirectory(globalStorageRoot, destPath));
+                return true;
+            });
         }
 
-        public async Task ImportHistoryAsync(string zipPath)
+        // Merges an exported archive back in: the root index plus every per-project folder.
+        // Returns the number of snapshots that were added.
+        public async Task<int> ImportHistoryAsync(string zipPath)
         {
             await InitAsync();
             string tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
@@ -123,26 +170,48 @@ namespace ChronosHistoryVS
             try {
                 await Task.Run(() => ZipFile.ExtractToDirectory(zipPath, tempDir));
 
-                string importedIndexUri = GetIndexUri(tempDir);
-                if (File.Exists(importedIndexUri)) {
-                    var importedIndex = await LoadIndexAsync(importedIndexUri);
-                    var currentIndex = await LoadIndexAsync(GetIndexUri(globalStorageRoot));
-
-                    foreach (var s in importedIndex.snapshots) {
-                        if (!currentIndex.snapshots.Any(cs => cs.id == s.id)) {
-                            string src = Path.Combine(tempDir, s.storagePath);
-                            string dst = Path.Combine(globalStorageRoot, s.storagePath);
-                            if (File.Exists(src)) {
-                                File.Copy(src, dst, true);
-                                currentIndex.snapshots.Add(s);
-                            }
-                        }
-                    }
-                    await SaveIndexAsync(currentIndex, GetIndexUri(globalStorageRoot));
-                }
+                return await LockedAsync(async () =>
+                {
+                    int added = await MergeRootAsync(tempDir, globalStorageRoot);
+                    foreach (var sub in Directory.GetDirectories(tempDir))
+                        added += await MergeRootAsync(sub, Path.Combine(globalStorageRoot, Path.GetFileName(sub)));
+                    return added;
+                });
             } finally {
                 if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
             }
+        }
+
+        private async Task<int> MergeRootAsync(string sourceRoot, string targetRoot)
+        {
+            if (!File.Exists(GetIndexUri(sourceRoot))) return 0;
+
+            var imported = await LoadIndexAsync(GetIndexUri(sourceRoot));
+            indices.Remove(GetIndexUri(sourceRoot));
+            var current = await LoadIndexAsync(GetIndexUri(targetRoot));
+
+            var known = new HashSet<string>(current.snapshots.Select(s => s.id));
+            int added = 0;
+            foreach (var s in imported.snapshots)
+            {
+                // storagePath comes from the archive: accept plain file names only.
+                if (string.IsNullOrEmpty(s.storagePath) || s.storagePath != Path.GetFileName(s.storagePath)) continue;
+                string src = Path.Combine(sourceRoot, s.storagePath);
+                if (!File.Exists(src) || !known.Add(s.id)) continue;
+
+                Directory.CreateDirectory(targetRoot);
+                File.Copy(src, Path.Combine(targetRoot, s.storagePath), true);
+                current.snapshots.Add(s);
+                added++;
+            }
+
+            if (added > 0)
+            {
+                if (current.workspace == null) current.workspace = imported.workspace;
+                await SaveIndexAsync(current, GetIndexUri(targetRoot));
+                if (current.workspace != null) await UpdateRegistryAsync(current.workspace);
+            }
+            return added;
         }
 
         public async Task InitAsync()
@@ -175,31 +244,51 @@ namespace ChronosHistoryVS
 
         private string GetIndexUri(string root) => Path.Combine(root, "index.json");
 
+        // Throws when an existing index cannot be read, so that callers never replace it
+        // with an empty one. An index that cannot be parsed is backed up first.
         private async Task<HistoryIndex> LoadIndexAsync(string indexUri)
         {
-            if (indices.TryGetValue(indexUri, out var entry)) return entry.index;
+            var stamp = GetStamp(indexUri);
+            if (indices.TryGetValue(indexUri, out var entry) && entry.stamp.Equals(stamp)) return entry.index;
 
             string root = Path.GetDirectoryName(indexUri);
+            HistoryIndex index = null;
             if (File.Exists(indexUri))
             {
+                string json = await Task.Run(() => File.ReadAllText(indexUri));
                 try
                 {
-                    string json = await Task.Run(() => File.ReadAllText(indexUri));
-                    var index = JsonSerializer.Deserialize<HistoryIndex>(json);
-                    if (index == null) index = new HistoryIndex();
-                    if (index.snapshots == null) index.snapshots = new List<Snapshot>();
-                    indices[indexUri] = (index, root);
-                    return index;
+                    index = JsonSerializer.Deserialize<HistoryIndex>(json);
                 }
-                catch
+                catch (JsonException) { }
+
+                if (index?.snapshots == null && root == legacyStorageRoot)
                 {
-                    // Fallback to new index
+                    index = null; // the legacy root is never written to
+                }
+                else if (index?.snapshots == null)
+                {
+                    string backup = Path.Combine(root, $"index.corrupt-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}.json");
+                    File.Copy(indexUri, backup, true);
+                    System.Diagnostics.Debug.WriteLine($"Chronos: unreadable index backed up to {backup}");
+                    index = null;
                 }
             }
 
-            var newIndex = new HistoryIndex();
-            indices[indexUri] = (newIndex, root);
-            return newIndex;
+            index = index ?? new HistoryIndex();
+            indices[indexUri] = new CachedIndex { index = index, root = root, stamp = stamp };
+            return index;
+        }
+
+        // For read-only views: one unreadable index must not hide all the others.
+        private async Task<List<Snapshot>> ReadSnapshotsAsync(string root)
+        {
+            try { return (await LoadIndexAsync(GetIndexUri(root))).snapshots; }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Chronos: could not read index in {root}: {ex.Message}");
+                return new List<Snapshot>();
+            }
         }
 
         private async Task SaveIndexAsync(HistoryIndex index, string indexUri)
@@ -207,7 +296,16 @@ namespace ChronosHistoryVS
             string json = JsonSerializer.Serialize(index, WriteOptions);
             string dir = Path.GetDirectoryName(indexUri);
             if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-            await Task.Run(() => File.WriteAllText(indexUri, json));
+            try
+            {
+                await Task.Run(() => WriteAtomic(indexUri, json));
+                indices[indexUri] = new CachedIndex { index = index, root = dir, stamp = GetStamp(indexUri) };
+            }
+            catch
+            {
+                indices.Remove(indexUri);
+                throw;
+            }
         }
 
         // Tags the local index with project metadata and mirrors it into the global
@@ -231,28 +329,30 @@ namespace ChronosHistoryVS
                 index.workspace.lastActivity = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             }
 
+            await UpdateRegistryAsync(index.workspace);
+        }
+
+        private async Task UpdateRegistryAsync(WorkspaceMetadata workspace)
+        {
             try
             {
                 string registryUri = Path.Combine(globalStorageRoot, "workspaces.json");
                 WorkspaceRegistry registry = new WorkspaceRegistry();
                 if (File.Exists(registryUri))
                 {
-                    try
-                    {
-                        string data = await Task.Run(() => File.ReadAllText(registryUri));
-                        registry = JsonSerializer.Deserialize<WorkspaceRegistry>(data) ?? new WorkspaceRegistry();
-                        if (registry.workspaces == null) registry.workspaces = new List<WorkspaceMetadata>();
-                    }
-                    catch { registry = new WorkspaceRegistry(); }
+                    // A registry that cannot be read is left untouched (the outer catch).
+                    string data = await Task.Run(() => File.ReadAllText(registryUri));
+                    registry = JsonSerializer.Deserialize<WorkspaceRegistry>(data) ?? new WorkspaceRegistry();
+                    if (registry.workspaces == null) registry.workspaces = new List<WorkspaceMetadata>();
                 }
 
-                int existing = registry.workspaces.FindIndex(w => w.id == index.workspace.id || w.rootPath == index.workspace.rootPath);
-                if (existing >= 0) registry.workspaces[existing] = index.workspace;
-                else registry.workspaces.Add(index.workspace);
+                int existing = registry.workspaces.FindIndex(w => w.id == workspace.id || w.rootPath == workspace.rootPath);
+                if (existing >= 0) registry.workspaces[existing] = workspace;
+                else registry.workspaces.Add(workspace);
 
                 if (!Directory.Exists(globalStorageRoot)) Directory.CreateDirectory(globalStorageRoot);
                 string outJson = JsonSerializer.Serialize(registry, WriteOptions);
-                await Task.Run(() => File.WriteAllText(registryUri, outJson));
+                await Task.Run(() => WriteAtomic(registryUri, outJson));
             }
             catch { /* registry is best-effort */ }
         }
@@ -262,6 +362,19 @@ namespace ChronosHistoryVS
             await InitAsync();
 
             var ctx = await GetContextAsync(filePath);
+            try
+            {
+                return await LockedAsync(() => AddSnapshotAsync(ctx, content, eventType, label, description));
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Chronos: snapshot of {filePath} failed: {ex.Message}");
+                return null;
+            }
+        }
+
+        private async Task<Snapshot> AddSnapshotAsync((string storageRoot, string projectRoot, string relativePath) ctx, string content, string eventType, string label, string description)
+        {
             string root = ctx.storageRoot;
             string indexUri = GetIndexUri(root);
             var index = await LoadIndexAsync(indexUri);
@@ -317,20 +430,23 @@ namespace ChronosHistoryVS
             string normalizedRel = GetNormalizedPath(ctx.relativePath);
             string normalizedAbs = GetNormalizedPath(filePath);
 
-            var results = new List<Snapshot>();
-
-            foreach (var root in EnumerateRootsForFile(ctx.storageRoot))
+            return await LockedAsync(async () =>
             {
-                var index = await LoadIndexAsync(GetIndexUri(root));
-                results.AddRange(index.snapshots.Where(s =>
-                    PathMatches(s.filePath, normalizedRel) || PathMatches(s.filePath, normalizedAbs)));
-            }
+                var results = new List<Snapshot>();
 
-            return results
-                .GroupBy(s => s.id)
-                .Select(g => g.First())
-                .OrderByDescending(s => s.timestamp)
-                .ToList();
+                foreach (var root in EnumerateRootsForFile(ctx.storageRoot))
+                {
+                    var snapshots = await ReadSnapshotsAsync(root);
+                    results.AddRange(snapshots.Where(s =>
+                        PathMatches(s.filePath, normalizedRel) || PathMatches(s.filePath, normalizedAbs)));
+                }
+
+                return results
+                    .GroupBy(s => s.id)
+                    .Select(g => g.First())
+                    .OrderByDescending(s => s.timestamp)
+                    .ToList();
+            });
         }
 
         // Storage roots to consult for a single file: its own project root, the shared
@@ -346,29 +462,52 @@ namespace ChronosHistoryVS
         public async Task<List<Snapshot>> GetAllHistoryAsync()
         {
             await InitAsync();
-            var results = new List<Snapshot>();
-
-            foreach (var root in EnumerateAllRoots())
+            return await LockedAsync(async () =>
             {
-                string indexUri = GetIndexUri(root);
-                if (File.Exists(indexUri))
+                var results = new List<Snapshot>();
+                foreach (var root in EnumerateKnownRoots())
                 {
-                    var index = await LoadIndexAsync(indexUri);
-                    results.AddRange(index.snapshots);
+                    results.AddRange(await ReadSnapshotsAsync(root));
                 }
-            }
 
-            // Include anything already loaded this session (e.g. project .history folders).
-            foreach (var entry in indices.Values)
-            {
-                results.AddRange(entry.index.snapshots);
-            }
+                return results
+                    .GroupBy(s => s.id)
+                    .Select(g => g.First())
+                    .OrderByDescending(s => s.timestamp)
+                    .ToList();
+            });
+        }
 
-            return results
-                .GroupBy(s => s.id)
-                .Select(g => g.First())
-                .OrderByDescending(s => s.timestamp)
+        // Every root on disk plus those loaded this session (e.g. project .history folders).
+        private List<string> EnumerateKnownRoots() =>
+            EnumerateAllRoots()
+                .Concat(indices.Values.Select(e => e.root))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
+
+        // Absolute path of the file a snapshot was taken from, or null if it cannot be
+        // determined. The file itself may no longer exist.
+        public async Task<string> ResolveSnapshotFilePathAsync(string snapshotId)
+        {
+            await InitAsync();
+            return await LockedAsync(async () =>
+            {
+                foreach (var root in EnumerateKnownRoots())
+                {
+                    var snapshot = (await ReadSnapshotsAsync(root)).FirstOrDefault(s => s.id == snapshotId);
+                    if (snapshot == null || string.IsNullOrEmpty(snapshot.filePath)) continue;
+
+                    string stored = snapshot.filePath.Replace('/', Path.DirectorySeparatorChar);
+                    if (Path.IsPathRooted(stored)) return Path.GetFullPath(stored);
+
+                    // A .history folder sits inside its project, even if the project was moved.
+                    string projectRoot = string.Equals(Path.GetFileName(root), ".history", StringComparison.OrdinalIgnoreCase)
+                        ? Path.GetDirectoryName(root)
+                        : indices[GetIndexUri(root)].index.workspace?.rootPath;
+                    return string.IsNullOrEmpty(projectRoot) ? null : Path.GetFullPath(Path.Combine(projectRoot, stored));
+                }
+                return null;
+            });
         }
 
         // All roots for a global view: every per-project subfolder under the shared root,
@@ -394,17 +533,8 @@ namespace ChronosHistoryVS
         {
             if (snapshot == null || string.IsNullOrEmpty(snapshot.storagePath)) return null;
 
-            // Check every root we know about (loaded indices + global + legacy + subfolders).
-            foreach (var entry in indices.Values)
-            {
-                string fullPath = Path.Combine(entry.root, snapshot.storagePath);
-                if (File.Exists(fullPath))
-                {
-                    return await Task.Run(() => File.ReadAllText(fullPath));
-                }
-            }
-
-            foreach (var root in EnumerateAllRoots())
+            // Check every root we know about (global + legacy + subfolders + loaded indices).
+            foreach (var root in EnumerateKnownRoots())
             {
                 string fullPath = Path.Combine(root, snapshot.storagePath);
                 if (File.Exists(fullPath))

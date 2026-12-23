@@ -197,6 +197,7 @@
         const localDiagnostics = document.getElementById('localDiagnostics');
         
         let selectedId = null;
+        let selectedPath = null;
         let network = null;
 
         function sendMessage(command, params = {}) {
@@ -333,6 +334,7 @@
                     document.querySelectorAll('.jb-tr').forEach(r => r.classList.remove('selected'));
                     tr.classList.add('selected');
                     selectedId = s.id;
+                    selectedPath = s.filePath;
                     sendMessage('preview', { snapshotId: s.id, filePath: s.filePath });
                 };
 
@@ -488,13 +490,13 @@
 
         function openDiff() {
             if (selectedId) {
-                sendMessage('openDiff', { snapshotId: selectedId });
+                sendMessage('openDiff', { snapshotId: selectedId, filePath: selectedPath });
             }
         }
 
         function restore() {
             if (selectedId) {
-                sendMessage('restore', { snapshotId: selectedId });
+                sendMessage('restore', { snapshotId: selectedId, filePath: selectedPath });
             }
         }
         

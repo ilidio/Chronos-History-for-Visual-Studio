@@ -13,6 +13,9 @@ namespace ChronosHistoryVS
     [PackageRegistration(UseManagedResourcesOnly = true, AllowsBackgroundLoading = true)]
     [ProvideBindingPath]
     [Guid(ChronosPackage.PackageGuidString)]
+    // Load with the IDE, so that saves are captured before any Chronos command is used.
+    [ProvideAutoLoad(VSConstants.UICONTEXT.NoSolution_string, PackageAutoLoadFlags.BackgroundLoad)]
+    [ProvideAutoLoad(VSConstants.UICONTEXT.SolutionExists_string, PackageAutoLoadFlags.BackgroundLoad)]
     [ProvideMenuResource("Menus.ctmenu", 1)]
     [ProvideToolWindow(typeof(HistoryToolWindow))]
     [ProvideOptionPage(typeof(ChronosOptionsPage), "Chronos History", "AI Settings", 0, 0, true)]
@@ -62,7 +65,10 @@ namespace ChronosHistoryVS
                     var item = dte.Solution.FindProjectItem(filePath);
                     if (item != null && item.ContainingProject != null) {
                         string projectDir = Path.GetDirectoryName(item.ContainingProject.FullName);
-                        if (!string.IsNullOrEmpty(projectDir) && Directory.Exists(projectDir)) {
+                        // Linked files live outside the project folder; their relative path
+                        // would be lost, so they fall through to the search below.
+                        if (!string.IsNullOrEmpty(projectDir) && Directory.Exists(projectDir)
+                            && filePath.StartsWith(projectDir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) {
                             return projectDir;
                         }
                     }
