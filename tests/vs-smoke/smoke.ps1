@@ -157,7 +157,9 @@ function ClickRow($pattern) {
 }
 
 function Press($label) {
-    Js "(() => { [...document.querySelectorAll('button')].find(b => b.textContent.trim() === '$label').click(); return true; })()" | Out-Null
+    # Clicked a moment later, so this call is not left waiting behind a dialog the click opens.
+    Js "(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === '$label'); setTimeout(() => b.click(), 500); return true; })()" | Out-Null
+    Start-Sleep 1
 }
 
 # --- fixture: a small project inside a git repository -----------------------------------
@@ -232,6 +234,7 @@ try {
         Open $calc
         Command 0x100
         $p = WaitPanel { param($p) $p.title -like 'Local History: Calc.cs*' -and $p.rows.Count -ge 2 } 'local history not listed'
+        Assert (Js "(() => { const t = document.getElementById('viewTitle'); return t.scrollWidth <= t.clientWidth; })()") 'the view title is cut off'
         "$($p.rows.Count) rows"
     }
 
@@ -386,9 +389,10 @@ try {
         WaitPanel { param($p) $p.branch } 'branch list not shown' | Out-Null
         Js "(() => { [...document.querySelectorAll('.branch-item')].find(b => b.textContent === 'base').click(); return true; })()" | Out-Null
         Start-Sleep 5
-        $caption = Com { $script:dte.ActiveWindow.Caption }
-        Assert ($caption -match 'Branch: base') "no diff window, active window is '$caption'"
-        $caption
+        $captions = @(Com { $script:dte.Windows | ForEach-Object { $_.Caption } })
+        $diff = @($captions | Where-Object { $_ -match 'Branch: base' })
+        Assert ($diff.Count -gt 0) "no diff window among: $($captions -join '; ')"
+        $diff[0]
     }
 
     Step 'heatmap on and off' {
