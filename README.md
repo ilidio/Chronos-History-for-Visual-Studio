@@ -6,7 +6,7 @@ Chronos History is a professional-grade time-travel extension for Visual Studio 
 
 ### 🕒 Smart Timelines
 - **Local History:** Automatic snapshots captured every time you save (**Ctrl+S**).
-- **History for Selection:** Precision tracking. Highlight a block of code to see its specific evolution over time, even as lines shift.
+- **History for Selection:** Precision tracking. Highlight a block of code to see its specific evolution over time, even as lines shift. As in the JetBrains IDEs, unsaved changes are taken into account, the diff shows only the selected lines, and **Restore** replaces only them.
 - **Project History:** A global "Activity Feed" showing all modifications across every file in your project.
 - **Recent Changes:** Quick access to your last 50 modifications for rapid context switching.
 - **Pin, Deleted Files & Restore Project:** pin important snapshots, bring back deleted files, or return the whole project to a point in time (with confirmation and a backup label).
@@ -14,7 +14,7 @@ Chronos History is a professional-grade time-travel extension for Visual Studio 
 
 ### 🌿 Advanced Git Integration
 - **Show Git History:** Full file-level commit history directly in the Chronos view.
-- **Git History for Selection:** View only the commits that modified your currently selected lines.
+- **Git History for Selection:** View only the commits that modified your currently selected lines, followed through renames, with your uncommitted changes to them on top.
 - **Compare with Branch:** Professional side-by-side comparison between your current file and any branch (Local or Remote/Origin).
 - **Failsafe Core:** Seamlessly switches between high-performance **LibGit2Sharp** and the system **Git CLI**, ensuring 100% reliability on Windows.
 

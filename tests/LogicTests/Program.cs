@@ -168,10 +168,11 @@ static class Program
         var blame = GitOutput.ParseLinePorcelain(Git(repo, "blame --line-porcelain -- \"a\u00e7\u00e3o.txt\""));
         Check("blame dates every line, repeated commits included", blame.Count == 3 && blame[0] == log[0].timestamp && blame[1] == log[0].timestamp);
         var selection = await new HistoryFilter(fresh).FilterGitHistoryForSelectionAsync("x", new SelectionRange(0, 0), repo, "a\u00e7\u00e3o.txt");
-        Check("git selection history", selection.Count == 1 && selection[0].id == log[0].id);
+        Check("git selection history", selection.Count == 1 && selection[0].snapshot.id == log[0].id);
 
         await StorageRules(home);
         await AiTests.RunAsync(home, Git, Check);
+        await SelectionTests.RunAsync(home, Git, Check);
         // pinning, deleted files and project restore
         string app = Path.Combine(home, "app");
         Directory.CreateDirectory(Path.Combine(app, "dir"));

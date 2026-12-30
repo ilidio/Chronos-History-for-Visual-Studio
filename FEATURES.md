@@ -7,7 +7,7 @@ A Visual Studio 2022 (VSIX) extension that records local file snapshots on every
 - **Automatic capture** — a snapshot is taken on every file save (`OnAfterSave` via `IVsRunningDocTableEvents`), fire-and-forget.
 - **De-duplication** — identical consecutive content is skipped (no new snapshot unless it's a `label` event).
 - **Show History** — file-specific timeline of all snapshots for the active file.
-- **History for Selection** — tracks the evolution of a highlighted block of code over time, even as line numbers shift.
+- **History for Selection** — tracks the evolution of a highlighted block of code over time, even as line numbers shift. Works on the editor's text (unsaved changes included); diff and restore apply to those lines only.
 - **Project History** — global activity feed of all changes across every file in the project.
 - **Recent Changes** — quick view of the last 50 modifications.
 - **Preview / Open Diff / Restore** — from a snapshot in the tool window you can preview the diff, open a side-by-side diff, or restore the file to that snapshot.
@@ -15,7 +15,7 @@ A Visual Studio 2022 (VSIX) extension that records local file snapshots on every
 ## Git integration
 
 - **Show Git History** — full file-level commit history in the Chronos view.
-- **Git History for Selection** — only the commits that touched the selected lines.
+- **Git History for Selection** — only the commits that touched the selected lines, through renames, plus an entry for uncommitted changes to them.
 - **Compare with Branch** — side-by-side comparison of the current file against any local or remote/origin branch (and against arbitrary refs).
 - **Dual engine** — LibGit2Sharp with an automatic Git CLI fallback; native binaries shipped per architecture under `lib/win32/<arch>`.
 

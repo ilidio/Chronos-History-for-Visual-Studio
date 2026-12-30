@@ -99,6 +99,9 @@
     <Compile Include="HistoryToolWindowControl.xaml.cs">
       <DependentUpon>HistoryToolWindowControl.xaml</DependentUpon>
     </Compile>
+    <Compile Include="HistoryToolWindowControl.Selection.cs">
+      <DependentUpon>HistoryToolWindowControl.xaml</DependentUpon>
+    </Compile>
     <Compile Include="HistoryToolWindowControl.Ai.cs">
       <DependentUpon>HistoryToolWindowControl.xaml</DependentUpon>
     </Compile>

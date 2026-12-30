@@ -34,6 +34,7 @@ msbuild Chronos-History-VS.csproj /p:Configuration=Release /t:CreateVsixContaine
 - `HistoryToolWindowControl.xaml.cs` — the WebView2-backed UI; the largest file and the bridge between C# and the HTML frontend. Handles the per-`viewMode` behavior.
 - `HistoryStorage.cs` — all snapshot persistence and querying. **The interoperability-critical file** (see below).
 - `Types.cs` — shared DTOs (`Snapshot`, `SelectionRange`, `WorkspaceMetadata`, `HistoryIndex`, `WorkspaceRegistry`, `ChronosConfig`). Field names are intentionally `camelCase` to match the JSON written by the sibling tools.
+- `HistoryToolWindowControl.Selection.cs` — the two "for selection" views (JetBrains rules: bound to the lines they were opened for, diff and restore only those lines). Editor line numbers must be mapped to HEAD or to the newest snapshot before use.
 - `HeatmapTagger.cs` / `HistoryFilter.cs` — editor decorations (age heatmap via Git blame) and view filtering.
 - `ChronosOptionsPage.cs` — Tools → Options page (Gemini API key/model/language, `SaveInProjectFolder`).
 - `ChronosPackage.vsct` — menu/command layout (must stay in sync with command IDs in `ShowHistoryCommand.cs`).
