@@ -307,7 +307,7 @@ try {
         Open $calc
         Com { $s = $script:dte.ActiveDocument.Selection; $s.GotoLine(3); $s.SelectLine() } | Out-Null
         Command 0x101
-        $p = WaitPanel { param($p) $p.title -like 'Selection History: Calc.cs*' } 'selection history'
+        $p = WaitPanel { param($p) $p.title -eq 'Selection History: Calc.cs (Line 3)' } 'selection history'
         "$($p.title): $($p.rows.Count) rows"
     }
 
@@ -317,6 +317,43 @@ try {
         Command 0x103
         $p = WaitPanel { param($p) $p.title -like 'Git Selection History*' -and $p.rows.Count -ge 1 } 'git selection history'
         "$($p.title): $($p.rows.Count) rows"
+    }
+
+    Step 'git history of a selection below unsaved lines' {
+        Open $calc
+        Com { $s = $script:dte.ActiveDocument.Selection; $s.StartOfDocument(); $s.Insert("// unsaved 1`r`n// unsaved 2`r`n") } | Out-Null
+        Com { $s = $script:dte.ActiveDocument.Selection; $s.GotoLine(5); $s.SelectLine() } | Out-Null
+        Command 0x103
+        $p = WaitPanel { param($p) $p.title -like 'Git Selection History*(Line 5)' -and $p.rows.Count -ge 1 } 'git selection history'
+        Assert ($p.rows.Count -eq 1 -and "$($p.rows)".Contains($message)) "expected only the commit that wrote Add: $($p.rows -join ' // ')"
+        Open $calc
+        Com { $s = $script:dte.ActiveDocument.Selection; $s.MoveToLineAndOffset(1, 1); $s.MoveToLineAndOffset(3, 1, $true); $s.Delete() } | Out-Null
+    }
+
+    Step 'restoring a selection leaves the other lines alone' {
+        Open $calc
+        Com { $s = $script:dte.ActiveDocument.Selection; $s.GotoLine(3); $s.SelectLine(); $s.Delete(); $s.Insert("    public int Add(int a, int b) => b + a;`r`n") } | Out-Null
+        Com { $script:dte.ActiveDocument.Save() } | Out-Null
+        Start-Sleep 3
+        EditAndSave $calc '// after the edit'
+        Com { $s = $script:dte.ActiveDocument.Selection; $s.GotoLine(3); $s.SelectLine() } | Out-Null
+        Command 0x101
+        WaitPanel { param($p) $p.title -eq 'Selection History: Calc.cs (Line 3)' -and $p.rows.Count -ge 2 } 'selection history' | Out-Null
+        Remove-Item "$env:TEMP\Chronos_LB_*" -ErrorAction SilentlyContinue
+        Js "(() => { const rows = document.querySelectorAll('#historyList tr'); rows[rows.length - 1].click(); return true; })()" | Out-Null
+        Start-Sleep 3
+        $left = Get-ChildItem "$env:TEMP\Chronos_LB_*" | Select-Object -First 1
+        Assert ($left -and (Get-Content $left.FullName -Raw).Trim() -eq 'public int Add(int a, int b) => a + b;') 'the diff does not show just the selected line'
+        Press 'Refresh'
+        WaitPanel { param($p) $p.title -eq 'Selection History: Calc.cs (Line 3)' } 'Refresh lost the selection' | Out-Null
+        Press 'Restore'
+        Answer 'Replace line 3' 6 | Out-Null
+        Start-Sleep 3
+        Open $calc
+        $text = Com { $d = $script:dte.ActiveDocument.Object('TextDocument'); $d.StartPoint.CreateEditPoint().GetText($d.EndPoint) }
+        Assert ($text -match 'a \+ b' -and $text -notmatch 'b \+ a' -and $text -match 'after the edit') "editor text after restore: $text"
+        Com { $script:dte.ActiveDocument.Save() } | Out-Null
+        Start-Sleep 3
     }
 
     Step 'project history' {

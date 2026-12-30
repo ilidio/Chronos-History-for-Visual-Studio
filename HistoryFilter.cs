@@ -4,8 +4,6 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-using System.Windows;
-using LibGit2Sharp;
 
 namespace ChronosHistoryVS
 {
@@ -18,7 +16,7 @@ namespace ChronosHistoryVS
             this.storage = storage;
         }
 
-        public async Task<List<Snapshot>> FilterHistoryForSelectionAsync(List<Snapshot> history, string filePath, SelectionRange selection)
+        public async Task<List<Snapshot>> FilterHistoryForSelectionAsync(List<Snapshot> history, string filePath, SelectionRange selection, string currentContent = null)
         {
             if (history == null || history.Count == 0) return new List<Snapshot>();
             var sortedHistory = history.OrderByDescending(s => s.timestamp).ToList();
@@ -37,8 +35,8 @@ namespace ChronosHistoryVS
             }
             if (versions.Count == 0) return relevantSnapshots;
 
-            // The selection refers to the file as it is now; map it onto the newest snapshot.
-            string currentContent = File.Exists(filePath) ? File.ReadAllText(filePath) : versions[0].content;
+            // The selection refers to what the editor shows, unsaved changes included; map it onto the newest snapshot.
+            currentContent = currentContent ?? (File.Exists(filePath) ? File.ReadAllText(filePath) : versions[0].content);
             var currentRange = MapRangeBackwards(selection, ComputeHunks(versions[0].content, currentContent));
 
             for (int i = 0; currentRange != null && i < versions.Count; i++)
@@ -76,66 +74,97 @@ namespace ChronosHistoryVS
             relevantRange = new SelectionRange(range.startLine, range.endLine)
         };
 
-        public async Task<List<Snapshot>> FilterGitHistoryForSelectionAsync(string filePath, SelectionRange range, string repoRoot, string relativePath)
+        public const string UncommittedId = "uncommitted";
+
+        // The commits that changed the selected lines, newest first, preceded by an entry for their
+        // uncommitted changes, if any. currentContent is what the editor shows (null: the file on
+        // disk): the selection counts lines there, git counts them in HEAD. Null when the file has
+        // not been committed.
+        internal async Task<List<BlockVersion>> FilterGitHistoryForSelectionAsync(string filePath, SelectionRange range, string repoRoot, string relativePath, string currentContent = null)
         {
-            return await Task.Run(async () => {
-                var list = new List<Snapshot>();
-                if (string.IsNullOrEmpty(repoRoot) || string.IsNullOrEmpty(relativePath)) return list;
+            if (string.IsNullOrEmpty(repoRoot) || string.IsNullOrEmpty(relativePath)) return null;
 
-                int start = Math.Max(1, range.startLine + 1);
-                int end = Math.Max(start, range.endLine + 1);
-                // git log -L follows the lines itself. -n keeps huge files responsive.
-                string output = await RunGitCommandAsync(repoRoot, $"log -L {start},{end}:\"{relativePath}\" -n 100 -s {GitOutput.LogFormat}");
-                list = GitOutput.ParseLog(output, filePath);
-                if (list.Count > 0)
+            string head = await ReadCommittedAsync(repoRoot, "HEAD", relativePath);
+            if (head == null)
+            {
+                // Windows ignores case, a commit does not: the name may differ only in that.
+                string names = await RunGitCommandAsync(repoRoot, "-c core.quotepath=off ls-tree -r --name-only HEAD");
+                relativePath = names.Split('\n').Select(n => n.TrimEnd('\r')).FirstOrDefault(n => string.Equals(n, relativePath, StringComparison.OrdinalIgnoreCase));
+                head = relativePath == null ? null : await ReadCommittedAsync(repoRoot, "HEAD", relativePath);
+                if (head == null) return null;
+            }
+
+            string current = currentContent ?? (File.Exists(filePath) ? File.ReadAllText(filePath) : head);
+            var committed = MapRangeBackwards(range, ComputeHunks(head, current));
+            // The empty line after the last line break is not a line to git.
+            int gitLines = SplitLines(head).Length - (head.Length == 0 || head.EndsWith("\n") ? 1 : 0);
+            if (committed != null && committed.endLine >= gitLines)
+                committed = committed.startLine >= gitLines ? null : new SelectionRange(committed.startLine, gitLines - 1);
+
+            var list = new List<BlockVersion>();
+            var currentLines = BlockLines(current, range);
+            var committedLines = BlockLines(head, committed);
+            if (committed == null ? currentLines.Any(l => l.Length > 0) : !TrimLastEmpty(currentLines).SequenceEqual(TrimLastEmpty(committedLines)))
+            {
+                list.Add(new BlockVersion
                 {
-                    foreach (var s in list) s.relevantRange = range;
-                    return list;
-                }
+                    snapshot = new Snapshot { id = UncommittedId, timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), eventType = "local", label = "Uncommitted changes", filePath = filePath, relevantRange = range },
+                    oldPath = relativePath,
+                    oldRange = committed
+                });
+            }
+            if (committed == null) return list;
 
-                try {
-                    using (var repo = new Repository(repoRoot)) {
-                        var logEntries = repo.Commits.QueryBy(relativePath, new CommitFilter { SortBy = CommitSortStrategies.Time });
-                        var currentRange = range;
-                        foreach (var entry in logEntries) {
-                            var commit = entry.Commit;
-                            var parent = commit.Parents.FirstOrDefault();
-                            var newBlob = commit.Tree[relativePath]?.Target as Blob;
-                            string newContent = newBlob?.GetContentText() ?? "";
-                            if (parent != null) {
-                                var oldBlob = parent.Tree[relativePath]?.Target as Blob;
-                                string oldContent = oldBlob?.GetContentText() ?? "";
-                                var hunks = ComputeHunks(oldContent, newContent);
-                                if (IsRelevant(currentRange, hunks)) {
-                                    list.Add(new Snapshot { id = commit.Sha, timestamp = commit.Author.When.ToUnixTimeMilliseconds(), eventType = "git", label = commit.MessageShort, description = commit.Author.Name, filePath = filePath, relevantRange = new SelectionRange(currentRange.startLine, currentRange.endLine) });
-                                }
-                                currentRange = MapRangeBackwards(currentRange, hunks);
-                                if (currentRange == null) break;
-                            } else {
-                                list.Add(new Snapshot { id = commit.Sha, timestamp = commit.Author.When.ToUnixTimeMilliseconds(), eventType = "git", label = commit.MessageShort, description = commit.Author.Name, filePath = filePath, relevantRange = new SelectionRange(currentRange.startLine, currentRange.endLine) });
-                            }
-                        }
-                    }
-                } catch { list.Clear(); }
+            // git follows the lines, through renames too. -n keeps huge files responsive.
+            string output = await RunGitCommandAsync(repoRoot, $"-c core.quotepath=off -c color.ui=false log -L {committed.startLine + 1},{committed.endLine + 1}:\"{relativePath}\" -n 100 --no-ext-diff --src-prefix=a/ --dst-prefix=b/ {GitOutput.LogFormat}");
+            var commits = GitOutput.ParseLineLog(output, filePath, relativePath, committed);
 
-                if (list.Count > 0) return list;
-
-                // Last resort (e.g. the selection is past the end of the committed file): the whole file.
-                output = await RunGitCommandAsync(repoRoot, $"log -n 50 {GitOutput.LogFormat} -- \":(icase){relativePath}\"");
-                return GitOutput.ParseLog(output, filePath);
-            });
+            // git prints no patch for merges.
+            foreach (var merge in commits.Where(c => !c.hasPatch))
+            {
+                string after = await ReadCommittedAsync(repoRoot, merge.snapshot.id, merge.path);
+                string before = await ReadCommittedAsync(repoRoot, merge.snapshot.id + "^1", merge.path);
+                merge.oldRange = after == null || before == null ? null : MapRangeBackwards(merge.snapshot.relevantRange, ComputeHunks(before, after));
+            }
+            list.AddRange(commits);
+            return list;
         }
 
-        private async Task<string> RunGitCommandAsync(string workingDirectory, string arguments)
+        internal static string[] BlockLines(string content, SelectionRange range) =>
+            content == null || range == null ? new string[0] : SplitLines(content).Skip(range.startLine).Take(range.endLine - range.startLine + 1).ToArray();
+
+        private static IEnumerable<string> TrimLastEmpty(string[] lines) =>
+            lines.Length > 0 && lines[lines.Length - 1].Length == 0 ? lines.Take(lines.Length - 1) : lines;
+
+        // Where a block of one text is in another version of it, or null if it is gone.
+        internal static SelectionRange MoveRange(SelectionRange range, string from, string to) =>
+            MapRangeBackwards(range, ComputeHunks(to, from));
+
+        // A file as it was in a commit, or null if it was not there.
+        internal static async Task<string> ReadCommittedAsync(string repoRoot, string commit, string path)
+        {
+            byte[] bytes = await RunGitAsync(repoRoot, $"show \"{commit}:{path}\"");
+            return bytes == null ? null : GitOutput.DecodeText(bytes);
+        }
+
+        private static async Task<string> RunGitCommandAsync(string workingDirectory, string arguments)
+        {
+            byte[] bytes = await RunGitAsync(workingDirectory, arguments);
+            return bytes == null ? "" : Encoding.UTF8.GetString(bytes);
+        }
+
+        // Standard output, or null when git fails or is not installed.
+        private static async Task<byte[]> RunGitAsync(string workingDirectory, string arguments)
         {
             try {
-                var startInfo = new System.Diagnostics.ProcessStartInfo { FileName = "git", Arguments = arguments, WorkingDirectory = workingDirectory, RedirectStandardOutput = true, StandardOutputEncoding = System.Text.Encoding.UTF8, UseShellExecute = false, CreateNoWindow = true };
-                using (var process = System.Diagnostics.Process.Start(startInfo)) {
-                    string output = await process.StandardOutput.ReadToEndAsync();
+                var startInfo = new System.Diagnostics.ProcessStartInfo { FileName = "git", Arguments = arguments, WorkingDirectory = workingDirectory, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
+                using (var process = System.Diagnostics.Process.Start(startInfo))
+                using (var output = new MemoryStream()) {
+                    await process.StandardOutput.BaseStream.CopyToAsync(output);
                     process.WaitForExit();
-                    return process.ExitCode == 0 ? output : "";
+                    return process.ExitCode == 0 ? output.ToArray() : null;
                 }
-            } catch { return ""; }
+            } catch { return null; }
         }
 
         public string GetRelativePath(string repoRoot, string filePath)

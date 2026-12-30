@@ -41,6 +41,8 @@ namespace ChronosHistoryVS
                 || mode == "heatmap" || mode == "generateCommit" || mode == "compareWithBranch";
             if (isAction) pendingAction = mode;
             else currentViewMode = mode;
+            // Now, while the editor the command was used on is still the active one.
+            if (!isAction && IsSelectionView) await CaptureSelectionAsync();
 
             // Before the page has loaded, its first "getHistory" message does this.
             if (!isPageReady) return;
@@ -56,8 +58,8 @@ namespace ChronosHistoryVS
             {
                 case "history": await SendHistoryAsync(path); break;
                 case "gitHistory": await SendGitHistoryAsync(path); break;
-                case "historySelection": await SendSelectionHistoryAsync(path); break;
-                case "gitHistorySelection": await SendGitSelectionHistoryAsync(path); break;
+                case "historySelection": await SendSelectionHistoryAsync(); break;
+                case "gitHistorySelection": await SendGitSelectionHistoryAsync(); break;
                 case "projectHistory": await SendProjectHistoryAsync(path); break;
                 case "recentChanges": await SendRecentChangesAsync(); break;
                 case "historyGraph": await SendHistoryGraphAsync(); break;
@@ -409,53 +411,6 @@ namespace ChronosHistoryVS
             await webView.CoreWebView2.ExecuteScriptAsync($"onMessage({JsonSerializer.Serialize(response)})");
         }
 
-        private async Task SendSelectionHistoryAsync(string filePath)
-        {
-            if (string.IsNullOrEmpty(filePath)) return;
-            var range = await GetSelectionRangeAsync();
-            if (range == null) return;
-            var history = await storage.GetHistoryForFileAsync(filePath);
-            var filtered = await filter.FilterHistoryForSelectionAsync(history, filePath, range);
-            var response = new { command = "historyData", data = filtered, title = $"Selection History: {Path.GetFileName(filePath)} (Lines {range.startLine + 1}-{range.endLine + 1})", queryPath = filePath };
-            await webView.CoreWebView2.ExecuteScriptAsync($"onMessage({JsonSerializer.Serialize(response)})");
-        }
-
-        private async Task SendGitSelectionHistoryAsync(string filePath)
-        {
-            if (string.IsNullOrEmpty(filePath)) return;
-            var range = await GetSelectionRangeAsync();
-            if (range == null) return;
-            
-            var result = await Task.Run(async () => {
-                string repoRoot = "Not Found";
-                string relativePath = "N/A";
-                bool discovered = false;
-                List<Snapshot> list = new List<Snapshot>();
-
-                var gitInfo = await GetGitInfoAsync(filePath);
-                if (!string.IsNullOrEmpty(gitInfo.repoRoot)) {
-                    repoRoot = gitInfo.repoRoot;
-                    relativePath = gitInfo.relativePath;
-                    discovered = true;
-                    try { list = await filter.FilterGitHistoryForSelectionAsync(filePath, range, repoRoot, relativePath); } catch { }
-                }
-                return new { list, repoRoot, relativePath, discovered };
-            });
-
-            var response = new { command = "historyData", data = result.list, title = $"Git Selection History: {Path.GetFileName(filePath)} (Lines {range.startLine + 1}-{range.endLine + 1})", queryPath = filePath, repoRoot = result.repoRoot, relativePath = result.relativePath, gitDiscovered = result.discovered };
-            await webView.CoreWebView2.ExecuteScriptAsync($"onMessage({JsonSerializer.Serialize(response)})");
-        }
-
-        private async Task<SelectionRange> GetSelectionRangeAsync()
-        {
-            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-            var dte = ServiceProvider.GlobalProvider.GetService(typeof(SDTE)) as EnvDTE.DTE;
-            if (dte == null) return null;
-            var selection = dte.ActiveDocument?.Selection as EnvDTE.TextSelection;
-            if (selection == null) return null;
-            return new SelectionRange(selection.TopLine - 1, selection.BottomLine - 1);
-        }
-
         private async Task<string> GetSnapshotContentByIdAsync(string snapshotId, string currentPath)
         {
             if (string.IsNullOrEmpty(snapshotId) || string.IsNullOrEmpty(currentPath)) return null;
@@ -506,6 +461,9 @@ namespace ChronosHistoryVS
 
         private async Task RestoreSnapshotAsync(string snapshotId, string uiPath)
         {
+            var block = FindBlock(snapshotId);
+            if (block != null) { await RestoreBlockAsync(block); return; }
+
             string targetPath = await ResolveTargetPathAsync(snapshotId, uiPath);
             string content = targetPath == null ? null : await GetSnapshotContentByIdAsync(snapshotId, targetPath);
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
@@ -542,6 +500,9 @@ namespace ChronosHistoryVS
         private async Task OpenDiffAsync(string snapshotId, string filePath = null, bool reuseTab = false)
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            var block = FindBlock(snapshotId);
+            if (block != null) { await OpenBlockDiffAsync(block, reuseTab); return; }
+
             string currentPath = await ResolveTargetPathAsync(snapshotId, filePath);
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             if (string.IsNullOrEmpty(currentPath)) {
@@ -549,13 +510,7 @@ namespace ChronosHistoryVS
                 return;
             }
 
-            // If requested, close the previous preview frame to "reuse" the same tab
-            if (reuseTab && _lastDiffFrame != null) {
-                try {
-                    _lastDiffFrame.CloseFrame((uint)__FRAMECLOSE.FRAMECLOSE_NoSave);
-                } catch { }
-                _lastDiffFrame = null;
-            }
+            if (reuseTab) ClosePreview();
 
             string leftContent, rightContent, leftLabel, rightLabel;
             string fileName = Path.GetFileName(currentPath);
@@ -597,6 +552,17 @@ namespace ChronosHistoryVS
                     _lastDiffFrame = newFrame;
                 }
             }
+        }
+
+        // Closes the previous preview frame, to "reuse" the same tab
+        private void ClosePreview()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (_lastDiffFrame == null) return;
+            try {
+                _lastDiffFrame.CloseFrame((uint)__FRAMECLOSE.FRAMECLOSE_NoSave);
+            } catch { }
+            _lastDiffFrame = null;
         }
 
         private async Task<string> GetActiveFilePathAsync()

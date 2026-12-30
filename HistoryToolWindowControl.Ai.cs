@@ -155,15 +155,17 @@ namespace ChronosHistoryVS
             if (!Regex.IsMatch(sha, "^[0-9a-fA-F]{40}$")) return "";
             var gitInfo = await GetGitInfoAsync(path);
             if (string.IsNullOrEmpty(gitInfo.repoRoot)) return "";
+            // The file may have had another name in this commit.
+            string relativePath = FindBlock(sha)?.path ?? gitInfo.relativePath;
 
             // -m --first-parent: merges are compared with their first parent.
             string names = await RunGitCommandAsync(gitInfo.repoRoot, $"show --format= --name-status -z -M -m --first-parent {sha}");
-            if (AiContext.ParseNameStatus(names).Any(p => p.Contains(gitInfo.relativePath) && p.Any(ExclusionPolicy.IsSecretFile)))
+            if (AiContext.ParseNameStatus(names).Any(p => p.Contains(relativePath) && p.Any(ExclusionPolicy.IsSecretFile)))
             {
                 await ShowAiNoticeAsync("In this commit the file comes from one that may hold secrets, so nothing is sent.");
                 return null;
             }
-            return await RunGitCommandAsync(gitInfo.repoRoot, $"--literal-pathspecs show --format=%s --no-ext-diff --no-textconv --no-color -m --first-parent {sha} -- \"{gitInfo.relativePath}\"");
+            return await RunGitCommandAsync(gitInfo.repoRoot, $"--literal-pathspecs show --format=%s --no-ext-diff --no-textconv --no-color -m --first-parent {sha} -- \"{relativePath}\"");
         }
 
         private async Task<string> GetSnapshotDiffAsync(string snapshotId, string path)
